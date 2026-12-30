@@ -2,7 +2,7 @@ namespace matrix
 
 // One outstanding feed-forward job. A serial number binds layer and position.
 @derive(std.Json)
-priv struct DenseMode { sampled: bool, dense: bool, prompt: str, pages: u64, steps: u64, layers: u64 }
+priv struct DenseMode { budget: DenseBudget, sampled: bool, dense: bool, prompt: str, pages: u64, steps: u64, layers: u64 }
 @derive(std.Json)
 priv struct DenseJob { slots: u64, takeovers: u64, key: str, serial: u64, layer: u64, width: u64, input: Vec<f32>, completion: str }
 @derive(std.Json)
@@ -20,7 +20,35 @@ priv struct DenseRun {
 priv fn dense_result() -> DenseResult {
     DenseResult { takeovers: 0, resident_bytes: 0, verification_bytes: 0, shard_bytes: 0, unchecked: 0, done: false, commits: 0, generated: Vec.new<u64>(), completion: "", stop: "limit", checks: 0, recovered: 0 }
 }
-priv fn dense_open(path: str, tokenizer: str, prompt: str, steps: u64, pages: u64, sampled: bool) -> DenseRun
+@derive(std.Json)
+priv struct DenseBudget {
+    pages: u64, positions: u64, station_weights: u64, kv_bytes: u64, layer_bytes: u64,
+    page_limit: u64, minimum_bytes: u64, slots: Vec<u64>, page_bytes: Vec<u64>,
+    cold_bytes: u64, transfer_upper_bytes: u64, fits: bool,
+}
+
+// Payload only. Every resident layer adds one tag; all slots share scratch.
+priv fn dense_budget(m: Tiny, pages: u64, positions: u64, limit: u64) -> DenseBudget {
+    let layer_bytes = 12*m.h*m.d
+    let scratch = 8*(m.h+m.d)
+    let minimum_bytes = scratch+layer_bytes+4
+    let slots = Vec.new<u64>()
+    let page_bytes = Vec.new<u64>()
+    let cold_bytes = layer_bytes*m.layers
+    let transfer_upper_bytes = cold_bytes
+    for page in 0..pages {
+        let assigned = 1+(m.layers-1-page)/pages
+        let count = if limit == 0 { assigned } else if limit < minimum_bytes { 0 } else { std.num.min(assigned,(limit-scratch)/(layer_bytes+4)) }
+        slots.push(count)
+        page_bytes.push(if count == 0 { 0 } else { scratch+count*(layer_bytes+4) })
+        if count < assigned { transfer_upper_bytes += (positions-1)*assigned*layer_bytes }
+    }
+    DenseBudget { pages, positions, station_weights: 4*(ffn_base(m)+m.d), kv_bytes: 8*m.layers*m.kv*positions,
+        layer_bytes, page_limit: limit, minimum_bytes, slots: move slots, page_bytes: move page_bytes,
+        cold_bytes, transfer_upper_bytes, fits: limit == 0 || limit >= minimum_bytes }
+}
+
+priv fn dense_open(path: str, tokenizer: str, prompt: str, steps: u64, pages: u64, sampled: bool, limit: u64, plan: bool) -> DenseRun
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let fd = std.sys.Fs.open(path,std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
@@ -28,10 +56,16 @@ priv fn dense_open(path: str, tokenizer: str, prompt: str, steps: u64, pages: u6
     require_valid(size >= 28 && size <= 134217728)?
     let m = tiny_header(std.sys.Fs.read_exact_at(fd,0,28)?,size)?
     require_valid(pages <= m.layers && m.d <= 1024 && 12*m.h*m.d <= 16777216)?
+    let lex = tiny_lex(tiny_read(tokenizer,8388608)?,m.vocab)?
+    let ids = tiny_encode(lex,prompt)?
+    require_valid(ids.len()+steps-1 <= m.context)?
+    let budget = dense_budget(m,pages,ids.len()+steps-1,limit)
+    require_valid(plan || budget.fits)?
     let base = ffn_base(m)
-    m.w = Vec.filled<f32>(base+m.d,0.0)
+    let total = if plan { 0 } else { base+m.d }
+    m.w = Vec.filled<f32>(total,0.0)
     let at: u64 = 0
-    while at < base+m.d {
+    while at < total {
         let count = if at == base { m.d } else { std.num.min(base-at,65536u64) }
         let offset = if at == base { base+3*m.layers*m.d*m.h } else { at }
         let tile = std.sys.Fs.read_exact_at(fd,28+4*offset,4*count)?
@@ -44,10 +78,7 @@ priv fn dense_open(path: str, tokenizer: str, prompt: str, steps: u64, pages: u6
         }
         at = at+count
     }
-    let lex = tiny_lex(tiny_read(tokenizer,8388608)?,m.vocab)?
-    let ids = tiny_encode(lex,prompt)?
-    require_valid(ids.len()+steps-1 <= m.context)?
-    let mode = DenseMode { sampled, dense: true, prompt: prompt.clone(), pages, steps, layers: m.layers }
+    let mode = DenseMode { budget: move budget, sampled, dense: true, prompt: prompt.clone(), pages, steps, layers: m.layers }
     DenseRun { owners: Vec.new<u64>(), retired: Vec.new<bool>(), rescue_at: 0, path: path.clone(), size, audit: Vec.new<u8>(), mode: move mode, m: move m, lex: move lex, ids: move ids, cache: Vec.new<Context>(),
         x: Vec.new<f32>(), input: Vec.new<f32>(), serial: 0, deadline: 0, token: 1, tickets: Vec.new<str>(),
         previous: Vec.new<str>(), report: "", result: dense_result() }
@@ -62,7 +93,7 @@ priv fn dense_job(r: DenseRun, key: str) -> str {
     if r.tickets.len() < r.mode.pages || r.tickets[r.owners[layer]] != key {
         return "{\"waiting\":true,\"key\":\"$key\"}"
     }
-    let slots = 1+(r.m.layers-1-r.owners[layer])/r.mode.pages
+    let slots = r.mode.budget.slots[r.owners[layer]]
     std.json.encode(DenseJob { slots, takeovers: r.result.takeovers, key: key.clone(), serial: r.serial, layer, width: r.m.h,
         input: r.input.clone(), completion: r.result.completion.clone() })
 }

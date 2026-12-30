@@ -122,8 +122,15 @@ The initial numerical check used a synthetic two-layer, two-query-head, one-KV-h
 ### Split dense feed-forward layers across local pages
 
 ```sh
-./matrix serve --dense MODEL.bin TOKENIZER.bin --public-prompt 'Once upon a time' --steps 12 --pages 2
+./matrix serve --dense MODEL.bin TOKENIZER.bin --public-prompt 'Once upon a time' --steps 12 --pages 2 --page-kib 8192 --plan-only
+./matrix serve --dense MODEL.bin TOKENIZER.bin --public-prompt 'Once upon a time' --steps 12 --pages 2 --page-kib 8192
 ```
+
+The first command plans without listening or reading model tensors. It checks the header and file size, parses the tokenizer and counts prompt tokens. It does not validate weight contents. The second starts the same configuration. Both remain loopback-only.
+
+`--page-kib` sets a common per-page budget (1–1,048,576 KiB) for dense weight buffers, shared scratch and tags. Omit it for one slot per assigned layer. Below `minimum_bytes`, the plan prints `fits:false` and exits 1; serving refuses to start. Otherwise `slots` and `page_bytes` are in join order, and a takeover never raises the survivor’s allocation. This is not a browser RAM limit: Wasm runtime, allocator, JS, HTTP buffers and temporary downloads are extra.
+
+Plan fields are bytes except for pages, positions, slot counts and the boolean verdict. `station_weights` excludes FFN weights; `kv_bytes` covers K and V at the requested maximum position count. `cold_bytes` counts one copy of each FFN layer. `transfer_upper_bytes` assumes no handoffs, retries or early stop and counts a miss on every use of a layer assigned to an undersized page. Neither traffic field includes activations or headers. On a rejected plan these are hypothetical; no transfer occurs.
 
 Open the printed link on both foreground pages and start within 30 seconds. This native station is restricted to `127.0.0.1`. Only use non-sensitive files and prompts. Each joined page can read its assigned feed-forward weights and activations. The command accepts the same tied F32 v0 format as `matrix llama`, with additional limits: 1–8 pages, no more pages than layers, model dimension at most 1024, and at most 16 MiB per gate/up/down triple.
 

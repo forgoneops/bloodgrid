@@ -227,6 +227,8 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
     let steps: u64 = 0
     let moe = false
     let pages: i32 = 1
+    let plan = false
+    let page_kib: u64 = 0
     let qr = false
     let paired: i32 = 0
     let host = "127.0.0.1"
@@ -235,7 +237,8 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
     while i < args.len() {
         let flag = args[i]
         i = i + 1
-        if flag == "--qr" { qr = true }
+        if flag == "--plan-only" { require_valid(!plan)?; plan = true }
+        else if flag == "--qr" { qr = true }
         else if flag == "--paired" { paired = 1 }
         else if flag == "--trusted-sample" { require_valid(!sampled)?; sampled = true }
         else if flag == "--text" { require_valid(!enabled)?; enabled = true }
@@ -243,6 +246,11 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
         else {
             require_valid(i < args.len())?
             if flag == "--pages" { pages = numeric(args[i], true)? }
+            else if flag == "--page-kib" {
+                require_valid(page_kib == 0)?
+                page_kib = std.num.parse_u64(args[i])?
+                require_valid(page_kib > 0 && page_kib <= 1048576)?
+            }
             else if flag == "--port" { port = std.num.parse_u64(args[i])? }
             else if flag == "--top-k" {
                 require_valid(top == 0)?
@@ -285,8 +293,15 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
     if model_path != "" {
         require_valid(!enabled && !moe && paired == 0 && host == "127.0.0.1")?
         require_valid(pages >= 1 && pages <= 8 && prompt != "" && steps > 0 && steps <= 128)?
-        dense.push(dense_open(model_path, tokenizer, prompt, steps, pages.to_u64(), sampled)?)
+        require_valid(!plan || !qr)?
+        dense.push(dense_open(model_path, tokenizer, prompt, steps, pages.to_u64(), sampled, page_kib*1024, plan)?)
+        if plan {
+            let json = std.json.encode(dense[0].mode.budget)
+            std.sys.Stdio.write_out("$json\n")?
+            return if dense[0].mode.budget.fits { 0 } else { 1 }
+        }
     } else {
+        require_valid(!plan && page_kib == 0)?
         require_valid(prompt == "" || (enabled && host == "127.0.0.1"))?
         require_valid(enabled || (!sampled && steps == 0))?
     }

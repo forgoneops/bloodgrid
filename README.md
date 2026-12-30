@@ -43,7 +43,9 @@ Open the **full private link** printed in the terminal. Tap **Join this round**.
 
 This path targets foreground Safari with WebAssembly, Fetch and AbortController. It uses no jailbreak, signed native binary, GPU, shared memory or background service. Physical iPhone compatibility is unverified. Older WebKit builds may reject the module. Use the startup check rather than assuming a model is supported. See [WebKit on Wasm](https://webkit.org/blog/7691/webassembly/) and [power use](https://webkit.org/blog/8970/how-web-content-can-affect-power-usage/).
 
-**Leave this round** stops participation on this page. Hiding the tab or leaving the page also requests cancellation. Pending fetches are aborted; a synchronous Wasm calculation must yield before the browser can handle the event. The station may already have accepted work. This is not a global reset: peers can finish or take over, and an abandoned generation may need its seven-second job or thirty-second join window to expire before you retry. Returning to the page never automatically joins a new round.
+**Leave this round** stops local participation. Hiding the tab also requests cancellation. In native `--text` and `--dense` sessions, once the page has its ticket it sends a best-effort `/leave` request. An acknowledged departure frees a waiting slot, or retires the running ticket and enables an idle peer to claim pending work on its next poll without the stall delay. The last departure expires the round. Already accepted work is not undone; remaining projections are fully checked. Returning never automatically rejoins.
+
+A synchronous Wasm calculation must yield before the browser can handle the event. If the page disappears before the ticket arrives or Safari suspends delivery, the station still uses its ordinary recovery and expiry timers (seven seconds for an active generation job, thirty seconds for joining). Other modes cancel locally only.
 
 [Mobile result after leaving and retrying](docs/mobile-result.png) · Native Blood character demo on loopback, Chromium at 375 × 812, not an iPhone benchmark.
 

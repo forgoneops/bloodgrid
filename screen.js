@@ -8,7 +8,7 @@ function dropShard() {
   if(shards) {shards.clear();model=null}
 }
 const leave=el('leave');
-let active=null;
+let active=null, latest=null;
 function phase(mode,label) {
   document.body.dataset.mode=mode;
   el('linkState').textContent=label;
@@ -18,6 +18,16 @@ function leaveRound(reason) {
   if(!active || active.reason) return;
   active.reason=reason;
   if(active.request) active.request.abort();
+  // The station still enforces deadlines if Safari suspends before delivery.
+  if(active.key) {
+    const round=active;
+    fetch('/leave',{method:'POST',keepalive:true,headers:{Authorization:'Bearer '+secret},
+      body:JSON.stringify({key:round.key})}).then(response=>{
+      round.released=response.ok;
+      if(response.ok && !active && latest===round)
+        el('status').textContent='Station notified. You can join the next round.';
+    }).catch(()=>{});
+  }
 }
 leave.onclick=()=>leaveRound('left');
 window.addEventListener('pagehide',()=>leaveRound('hidden'));
@@ -80,6 +90,7 @@ async function post(path,data) {
       r.status===403?'Open the latest private link from the station.':'Session expired. Start another round.');
     const payload=path==='/shard'?new Uint8Array(await r.arrayBuffer()):await r.json();
     checkRound();
+    if(active && textRun && path==='/join') active.key=payload.key;
     if(active && path==='/join' && payload.waiting) phase('busy','Waiting');
     return payload;
   } finally {
@@ -132,7 +143,8 @@ async function generateText() {
 }
 start.onclick=async()=>{
   if(active || document.hidden) return;
-  active={reason:null,request:null};
+  active={reason:null,request:null,key:null};
+  latest=active;
   start.disabled=true;
   start.hidden=true;
   leave.hidden=false;
@@ -198,7 +210,7 @@ start.onclick=async()=>{
       el('tag').textContent='FOREGROUND ONLY';
       el('title').textContent=active.reason==='hidden'?'Page hidden.':'You left the round.';
       el('hint').textContent='This page stopped sending work. Other pages may finish without it.';
-      el('status').textContent=textRun?'Allow 7 seconds for an active job to expire, or 30 seconds if still joining.':'Join a new round when the station is ready.';
+      el('status').textContent=active.released?'Station notified. You can join the next round.':textRun?'Allow 7 seconds for an active job to expire, or 30 seconds if still joining.':'Join a new round when the station is ready.';
     } else {
       phase('error','Interrupted');
       el('title').textContent='Round interrupted.';

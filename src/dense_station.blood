@@ -145,6 +145,13 @@ priv fn dense_api(fd: std.os.Fd, path: str, body: str, mut r: DenseRun)
     needs { std.sys.Fs, std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if path == "/mode" { return answer(fd,std.json.encode(r.mode))? }
     let now = std.perf.now_ns()
+    if path == "/leave" && now < r.deadline {
+        let ticket = std.json.decode<Ticket>(body)?
+        if release_page(ticket.key,r.mode.pages,mut r.tickets,mut r.retired,mut r.deadline) {
+            if r.tickets.len() == r.mode.pages { r.audit.clear() }
+            return answer(fd,"{}")?
+        }
+    }
     if path == "/join" {
         if now >= r.deadline {
             r.tickets.clear()
@@ -175,9 +182,9 @@ priv fn dense_api(fd: std.os.Fd, path: str, body: str, mut r: DenseRun)
         if now < r.deadline {
             for slot in 0..r.tickets.len() {
                 if r.tickets[slot] == ticket.key && !r.retired[slot] {
-                    if r.tickets.len() == r.mode.pages && now >= r.rescue_at {
+                    if r.tickets.len() == r.mode.pages {
                         let old = r.owners[r.serial%r.m.layers]
-                        if old != slot {
+                        if old != slot && (r.retired[old] || now >= r.rescue_at) {
                             // Transfer the pending activation, not the KV transition.
                             r.retired[old] = true
                             for i in 0..r.m.layers {
@@ -196,6 +203,7 @@ priv fn dense_api(fd: std.os.Fd, path: str, body: str, mut r: DenseRun)
     if now < r.deadline && r.tickets.len() == r.mode.pages {
         let layer = r.serial%r.m.layers
         let owner = r.owners[layer]
+        if r.retired[owner] { return http_send(fd,"409 Expired","application/json","{}")? }
         if path == "/shard" {
             let request = std.json.decode<DenseFetch>(body)?
             if request.key == r.tickets[owner] && request.serial == r.serial {

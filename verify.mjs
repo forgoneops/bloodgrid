@@ -169,7 +169,7 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
     }
     console.log('Checkpoint local vs three pages:',prompt+saved.completion,saved.stop,saved.cache_positions)
   } finally {await trio.close()}
-  for(const [count,drop] of [[2,false],[4,false],[2,true]]) {
+  for(const [count,drop] of [[2,false],[4,false],[2,true],[2,'leave']]) {
   const slots=Array.from({length:count},(_,i)=>i)
   const downloads=slots.map(()=>0)
   const duo=await openStation(count,false,false,null,null,null,true,checkpoint,true)
@@ -185,6 +185,11 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
       return decodeText(page,async(path,data)=>{
         if(drop && path==='/result' && data.position>=11 && data.ids.length===1 && !missing) {
           missing=data
+          if(drop==='leave') {
+            const ticket={key:data.key}
+            assert.equal((await submit(duo,'/leave',ticket)).status,200)
+            assert.equal((await submit(duo,'/leave',ticket)).status,409)
+          }
           throw stopped
         }
         if(missing && path==='/result' && data.ids.some(id=>id%count===missing.ids[0]%count) && !replayed) {
@@ -224,7 +229,8 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
       assert.equal(result.recovered,0)
       assert.equal(result.remote,2*serial.cache_positions)
       assert.equal(result.commits,1)
-      console.log('Rescue',missing.position,result.completion,result.remote,result.takeovers,'late replay rejected')
+      if(drop==='leave') assert.equal((await submit(duo,'/status',{key:missing.key})).status,409)
+      console.log(drop==='leave'?'Leave':'Rescue',missing.position,result.completion,result.remote,result.takeovers,'late replay rejected')
       continue
     }
     assert.equal(results[0].takeovers,0)

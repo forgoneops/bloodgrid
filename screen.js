@@ -25,7 +25,7 @@ function routing(routes) {
     let x=0;
     pair.forEach(({id,weight})=>{
       const rect=document.createElementNS(bar.namespaceURI,'rect');
-      const w=198*weight;
+      const w=(200-2*(pair.length-1))*weight;
       for(const [key,value] of Object.entries({x,width:w,height:30,rx:6,fill:['#ff967b','#91dec7','#cdb7fb','#facf82'][palette.indexOf(id)%4]})) rect.setAttribute(key,value);
       bar.appendChild(rect);
       const text=document.createElementNS(bar.namespaceURI,'text');
@@ -105,9 +105,10 @@ start.onclick=async()=>{
     el('values').textContent='4 MiB of local coefficients. This page: '+values.join(', ')+'. Mixed output: '+result.output.join(', ')+'.';
     if(shards && !model) throw Error('Page paused. Join again.');
     if(model) {
-      el('tag').textContent='SWIGLU · TOP 2';
+      const top=result.top_k||2;
+      el('tag').textContent=`SWIGLU · TOP ${top}`;
       el('title').textContent=result.recovered?'Round recovered.':'Layer verified.';
-      el('hint').textContent=`Two experts per input. This page ran ${values.length} of 8 projections. The station replaced ${result.recovered}.`;
+      el('hint').textContent=`This page ran ${values.length} of ${result.routes.length} projections. The station replaced ${result.recovered}.`;
       const resident=shards?`${reused?'Reused':'Loaded'} experts: ${model.ids.map(id=>'E'+id).join(', ')} (${model.weightBytes} B). `:'';
       el('values').textContent=resident+'Weighted output: '+result.output.map(n=>n.toFixed(5)).join(', ')+'.';
       routing(result.routes);
@@ -142,7 +143,7 @@ start.onclick=async()=>{
       }
       el('tag').textContent=mode.fileBacked?'SAFETENSORS · LOCAL FILE':'SAFETENSORS · DEMO';
       el('title').textContent='Run one layer.';
-      el('hint').textContent=`Four inputs. ${mode.experts||4} experts. Two selected per input.`;
+      el('hint').textContent=`Four inputs. ${mode.experts||4} experts. ${mode.top_k||2} selected per input.`;
     } else cache=banks(core);
     if(core.project(0,7,0,256)!==-830) throw Error('This browser failed its calculation check.');
     start.disabled=false;start.textContent='Join this round';

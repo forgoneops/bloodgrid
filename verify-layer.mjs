@@ -15,7 +15,7 @@ let server
 try {
   const shard=join(dir,'demo.safetensors'),input=join(dir,'x.json'),reference=[]
   const fromDisk=nativeHTTP && process.argv.includes('--file')
-  // All four selected IDs are even: assigning by id % 2 would starve page 1.
+  // Four nonzero router rows have even IDs. Top-3 also selects a zero-score row.
   const active=fromDisk?[0,2,4,12]:[0,1,2,3]
   const widths=fromDisk?Array(13).fill(3):[3,3,3,3]
   const router=Array(widths.length*2).fill(0)
@@ -23,6 +23,8 @@ try {
     if(fromDisk) widths[id]=[1,5,17,257][i]
     router[2*id+i%2]=i<2?1:-1
   })
+  const top=fromDisk?3:2
+  const selected=fromDisk?[0,1,2,4,12]:active
   const bytes=fixture(widths,router)
   const offset=8+bytes.readUInt32LE(0)
   const tensors=JSON.parse(bytes.subarray(8,offset).toString())
@@ -43,11 +45,11 @@ try {
     console.log('PASS: rejected mismatched projection; widths',widths)
   }
   writeFileSync(shard,bytes)
-  server=await openStation(2,false,true,fromDisk?shard:null)
+  server=await openStation(2,false,true,fromDisk?shard:null,fromDisk?top:null)
   const {base}=server
   const post=(path,data)=>submit(server,path,data)
   const info=await (await post('/mode')).json()
-  if(nativeHTTP) assert.equal(info.experts,widths.length)
+  if(nativeHTTP) {assert.equal(info.experts,widths.length);assert.equal(info.top_k,top)}
   assert.equal(Boolean(info.fileBacked),Boolean(fromDisk))
   assert(info.moe && Boolean(info.sharded)===Boolean(nativeHTTP))
   assert.equal((await fetch(base+'/private.safetensors')).status,nativeHTTP?404:403)
@@ -66,7 +68,7 @@ try {
   })
   for(const vector of vectors) {
     writeFileSync(input,JSON.stringify(vector))
-    const result=await expert([shard],'demo',input,2)
+    const result=await expert([shard],'demo',input,top)
     reference.push(...result.output)
   }
   const experts=widths.map((w,id)=>{
@@ -96,7 +98,7 @@ try {
     for(const job of jobs) {
       const {key,blocks,page,mode}=job
       assert.equal(mode,'moe')
-      assert.equal(blocks.length,4)
+      assert(blocks.length>0)
       const client=round==='swap'?1-page:page
       const {model:worker,reused}=nativeHTTP?await resident[client].acquire(job):{model:layer(peers[client],bytes)}
       if(nativeHTTP) {
@@ -104,16 +106,16 @@ try {
         if(reused) assert.equal(previous[client],worker)
         if(round==='swap') assert.throws(()=>previous[client].project(0,0),/released/)
         previous[client]=worker
-        assert.deepEqual(worker.ids,[active[page],active[page+2]])
-        assert.equal(worker.weightBytes,16*(widths[active[page]]+widths[active[page+2]]))
+        assert.deepEqual(worker.ids,selected.filter((_,i)=>i%2===page))
+        assert.equal(worker.weightBytes,16*worker.ids.reduce((n,id)=>n+widths[id],0))
         assigned.push(...worker.ids)
-        assert.throws(()=>worker.project(0,active[1-page]),/not resident/)
+        assert.throws(()=>worker.project(0,selected[1-page]),/not resident/)
       }
       replies.push({key,values:blocks.map(([,token,id])=>worker.project(token,id))})
       if(!nativeHTTP) worker.release()
     }
     if(nativeHTTP) {
-      assert.deepEqual(assigned.sort((a,b)=>a-b),active)
+      assert.deepEqual(assigned.sort((a,b)=>a-b),selected)
       console.log('Selected expert IDs:',assigned)
       assert.equal(downloads-before,round==='warm'?0:2)
       console.log('PASS:',round,'shard downloads',downloads-before)
@@ -127,8 +129,11 @@ try {
     const result=await (await pending).json()
     assert.deepEqual(result.output.map(Math.fround),reference.map(Math.fround))
     assert.equal(result.commits,1)
-    assert.equal(result.recovered,fault?5:0)
-    assert.equal(result.missing,fault?4:0)
+    const missing=fault?replies[1].values.length:0
+    assert.equal(result.routes.length,4*top)
+    assert.equal(result.remote+result.recovered,4*top)
+    assert.equal(result.recovered,missing+(fault?1:0))
+    assert.equal(result.missing,missing)
     assert.equal(result.mismatches,fault?1:0)
     assert.equal((await post('/result',replies[1])).status,409)
     if(nativeHTTP) assert.equal((await post('/shard',{key:replies[0].key})).status,409)

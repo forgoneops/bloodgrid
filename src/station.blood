@@ -61,7 +61,7 @@ priv fn finish_banks(mut room: Room) fails { std.Malformed } {
 
 priv fn api_call(fd: std.os.Fd, path: str, body: str, mut room: Room)
     needs { std.sys.Fs, std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    if path == "/mode" { return answer(fd, "{\"moe\":${room.moe},\"sharded\":${room.moe},\"fileBacked\":${!room.demo.source.is_empty()},\"experts\":${room.demo.count}}")? }
+    if path == "/mode" { return answer(fd, "{\"moe\":${room.moe},\"sharded\":${room.moe},\"fileBacked\":${!room.demo.source.is_empty()},\"experts\":${room.demo.count},\"top_k\":${room.demo.routes.len()/4}}")? }
     let now = std.perf.now_ns()
     if room.expires != 0 && now >= room.expires { complete_room(mut room)? }
     if room.moe && path == "/shard" {
@@ -211,6 +211,7 @@ priv fn close_socket(move fd: std.os.Fd) needs { std.sys.Net } { std.sys.Net.clo
 priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad } {
     let path = ""
+    let top: i32 = 0
     let moe = false
     let pages: i32 = 1
     let paired: i32 = 0
@@ -226,6 +227,11 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
             require_valid(i < args.len())?
             if flag == "--pages" { pages = numeric(args[i], true)? }
             else if flag == "--port" { port = std.num.parse_u64(args[i])? }
+            else if flag == "--top-k" {
+                require_valid(top == 0)?
+                top = numeric(args[i], true)?
+                require_valid(top <= 8)?
+            }
             else if flag == "--public-layer" {
                 require_valid(path == "" && args[i] != "")?
                 path = args[i].clone()
@@ -238,6 +244,8 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
     require_valid(pages <= 8 && port <= 65535 && !host.contains(":") && host != "0.0.0.0")?
     require_valid(path == "" || (moe && host == "127.0.0.1"))?
     let revision = if path == "" { "matrix-demo-v1" } else { nonce()? }
+    require_valid(top == 0 || moe)?
+    if top == 0 { top = 2 }
     let address = std.sys.SocketAddr.parse_ip(host, port.to_u16())?
     let secret = nonce()?
     require_valid(!moe || paired == 0)?
@@ -245,7 +253,7 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
     let site = Site { layer: move layer, html: std.sys.Fs.read("index.html")?, css: std.sys.Fs.read("screen.css")?,
         js: std.sys.Fs.read("screen.js")?, wasm: std.sys.Fs.read("matrix.wasm")?,
         banks: std.sys.Fs.read("banks.mjs")?, auth: "Bearer $secret" }
-    let room = Room { revision, moe, demo: make_demo(path, pages)?, pages, paired, state: Vec.filled<i32>(262, 0), tickets: Vec.new<str>(), used: Vec.new<bool>(),
+    let room = Room { revision, moe, demo: make_demo(path, pages, top)?, pages, paired, state: Vec.filled<i32>(262, 0), tickets: Vec.new<str>(), used: Vec.new<bool>(),
         previous: Vec.new<str>(), report: "", expires: 0, run: 0, seed: 0 }
     let listener = std.sys.Net.listen(address, std.sys.ListenOptions { backlog: 64 })?
     defer close_socket(move listener)

@@ -1,0 +1,120 @@
+namespace matrix
+
+// One outstanding request per pipe. A monotonically increasing position
+// and the expert ID bind each 64-float reply to its exact decoder step.
+priv fn activation_frame(tag: u32, vector: [f32]) -> Vec<u8> {
+    let buf = std.bytes.Bytes.new()
+    buf.push_u32_le(tag)
+    for value in vector { buf.push_u32_le(value.to_bits()) }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+priv fn activation_values(buf: [u8]) -> Vec<f32> fails { std.Malformed } {
+    require_valid(buf.len() == 260)?
+    let values = Vec.new<f32>()
+    let i: u64 = 4
+    while i < 260 {
+        let value = std.f32.from_bits(std.bytes.load_u32_le(buf, i))
+        require_valid(std.f32.is_finite(value))?
+        values.push(value)
+        i = i+4
+    }
+    values
+}
+
+priv fn decode_worker() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let m = decoder()
+    let input = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut input)? != 0 {
+        if input.len() < 260 { continue }
+        let x = activation_values(input.view_of())?
+        let tag = std.bytes.load_u32_le(input.view_of(), 0)
+        let stop = tag%8 >= 4
+        let y = project_step(m, (tag%4).to_u64(), x, stop)?
+        if stop { return 73 }
+        std.sys.Stdio.write_out(activation_frame(tag, y))?
+        input.clear()
+    }
+    require_valid(input.len() == 0)?
+    0
+}
+
+priv fn receive_activation(mut child: std.sys.IoChild, tag: u32, deadline: u64) -> Vec<f32>
+    fails { std.sys.IoError, std.Malformed } {
+    let input = std.bytes.Bytes.new()
+    while input.len() < 260 {
+        require_valid(child.read_stdout_within(mut input, remaining_ns(deadline)?)? > 0)?
+    }
+    require_valid(std.bytes.load_u32_le(input.view_of(), 0) == tag)?
+    activation_values(input.view_of())?
+}
+
+priv fn paired_step(mut a: std.sys.IoChild, mut b: std.sys.IoChild, work: Work, pos: u64,
+    victim: i32, crash: bool, deadline: u64, mut outputs: Vec<Vec<f32>>)
+    fails { std.sys.IoError, std.Malformed } {
+    let first = (pos*8+work.ids[0]).to_u32()
+    let second = (pos*8+work.ids[1]).to_u32()
+    let _ = remaining_ns(deadline)?
+    if victim != 0 || crash { a.write_all(activation_frame(if crash && victim == 0 { first+4 } else { first }, work.input))? }
+    if victim != 1 || crash { b.write_all(activation_frame(if crash && victim == 1 { second+4 } else { second }, work.input))? }
+    if victim == 0 {
+        if crash { check_exit(mut a, 73, deadline)? }
+        let right = receive_activation(mut b, second, deadline)?
+        b.write_all(activation_frame(first, work.input))?
+        outputs.push(receive_activation(mut b, first, deadline)?)
+        outputs.push(move right)
+    } else {
+        outputs.push(receive_activation(mut a, first, deadline)?)
+        if victim == 1 {
+            if crash { check_exit(mut b, 73, deadline)? }
+            a.write_all(activation_frame(second, work.input))?
+            outputs.push(receive_activation(mut a, second, deadline)?)
+        } else { outputs.push(receive_activation(mut b, second, deadline)?) }
+    }
+}
+
+priv fn generate_pair(m: Decoder, head: [Vec<f32>], prompt: str, limit: u64, victim: i32,
+    samples: u64, errors: u64) -> Generation needs { std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let deadline = std.perf.now_ns()+5000000000
+    let cmd = std.sys.command("/proc/self/exe")
+    std.sys.arg(mut cmd, "_decode_worker")
+    let a = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    errdefer std.sys.IoChild.abort(move a)
+    let b = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    errdefer std.sys.IoChild.abort(move b)
+    let workers = Vec.new<ProcessResult>()
+    workers.push(ProcessResult { pid: a.pid(), code: if victim == 0 { 73 } else { 0 } })
+    workers.push(ProcessResult { pid: b.pid(), code: if victim == 1 { 73 } else { 0 } })
+    let ctx = fresh_context()
+    let calls = Vec.filled<u64>(4, 0)
+    let output = Vec.new<u8>()
+    let stop = "limit"
+    let i: u64 = 0
+    let token = char_id(prompt.byte(0))?
+    let lost: i32 = -1
+    while output.len() < limit {
+        let work = prepare_step(m, mut ctx, token)?
+        // Interrupt the final prompt position, before the first prediction.
+        let crash = victim >= 0 && i+1 == prompt.len()
+        if crash { lost = victim }
+        let parts = Vec.new<Vec<f32>>()
+        paired_step(mut a, mut b, work, i, lost, crash, deadline, mut parts)?
+        let h = merge_step(mut work, parts[0], parts[1], mut calls)?
+        i = i+1
+        if i < prompt.len() { token = char_id(prompt.byte(i))?; continue }
+        token = best_char(head, h)
+        if token == 95 { stop = "eos"; break }
+        output.push((token+32).to_u8())
+    }
+    a.close_stdin()
+    b.close_stdin()
+    if lost != 0 { check_exit(mut a, 0, deadline)? }
+    if lost != 1 { check_exit(mut b, 0, deadline)? }
+    let completion = std.text.from_utf8(output)?
+    let left = std.sys.IoChild.close_exit(move a) ?? std.sys.Exit.Unknown
+    let right = std.sys.IoChild.close_exit(move b) ?? std.sys.Exit.Unknown
+    if left is .Unknown || right is .Unknown { stop = "close_error" }
+    Generation { scope: "linux-character-pipes", completion: move completion, stop, samples,
+        fit_errors: errors, cache_positions: ctx.keys.len(), expert_calls: move calls,
+        workers: move workers, retries: if lost < 0 { 0 } else { 1 } }
+}

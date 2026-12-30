@@ -7,7 +7,7 @@ priv struct Decoder { embeddings: Vec<f32>, positions: Vec<f32>, weights: Vec<Ve
 @derive(std.Json)
 priv struct Generation {
     scope: str, completion: str, stop: str, samples: u64, fit_errors: u64,
-    cache_positions: u64, expert_calls: Vec<u64>,
+    cache_positions: u64, expert_calls: Vec<u64>, workers: Vec<ProcessResult>, retries: u64,
 }
 
 priv fn fresh_context() -> Context {
@@ -69,7 +69,9 @@ priv fn dot(a: [f32], b: [f32]) -> f32 {
     sum
 }
 
-priv fn decode_step(m: Decoder, mut ctx: Context, token: u64, mut calls: [u64]) -> Vec<f32> fails { std.Malformed } {
+priv struct Work { residual: Vec<f32>, input: Vec<f32>, ids: Vec<u64>, weights: Vec<f32> }
+
+priv fn prepare_step(m: Decoder, mut ctx: Context, token: u64) -> Work fails { std.Malformed } {
     let pos = ctx.keys.len()
     require_valid(pos < 128 && token < 95)?
     let x = Vec.new<f32>()
@@ -103,19 +105,38 @@ priv fn decode_step(m: Decoder, mut ctx: Context, token: u64, mut calls: [u64]) 
     let logits = linear(m, 4, h)?
     let probs = [0.0f32,0.0,0.0,0.0]
     require_valid(router_topk(logits, mut probs, 2) == 1)?
+    let ids = Vec.new<u64>()
+    let weights = Vec.new<f32>()
     let e: u64 = 0
     while e < 4 {
-        if probs[e] > 0.0 {
-            let gate = linear(m, 5+e*3, h)?
-            let up = linear(m, 6+e*3, h)?
-            require_valid(expert_activate(mut gate, up) == 1)?
-            let down = linear(m, 7+e*3, gate)?
-            require_valid(expert_add(mut x, down, probs[e]) == 1)?
-            calls[e] = calls[e]+1
-        }
+        if probs[e] > 0.0 { ids.push(e); weights.push(probs[e]) }
         e = e+1
     }
-    rms(x)
+    require_valid(ids.len() == 2)?
+    Work { residual: move x, input: move h, ids: move ids, weights: move weights }
+}
+
+priv fn project_step(m: Decoder, e: u64, h: [f32], interrupt: bool) -> Vec<f32> fails { std.Malformed } {
+    require_valid(e < 4)?
+    let gate = linear(m, 5+e*3, h)?
+    if interrupt { return Vec.new<f32>() }
+    let up = linear(m, 6+e*3, h)?
+    require_valid(expert_activate(mut gate, up) == 1)?
+    linear(m, 7+e*3, gate)?
+}
+
+priv fn merge_step(mut work: Work, first: [f32], second: [f32], mut calls: [u64]) -> Vec<f32> fails { std.Malformed } {
+    require_valid(expert_add(mut work.residual, first, work.weights[0]) == 1)?
+    require_valid(expert_add(mut work.residual, second, work.weights[1]) == 1)?
+    for id in work.ids { calls[id] = calls[id]+1 }
+    rms(work.residual)
+}
+
+priv fn decode_step(m: Decoder, mut ctx: Context, token: u64, mut calls: [u64]) -> Vec<f32> fails { std.Malformed } {
+    let work = prepare_step(m, mut ctx, token)?
+    let first = project_step(m, work.ids[0], work.input, false)?
+    let second = project_step(m, work.ids[1], work.input, false)?
+    merge_step(mut work, first, second, mut calls)?
 }
 
 priv fn best_char(head: [Vec<f32>], h: [f32]) -> u64 {
@@ -135,20 +156,28 @@ priv fn char_id(b: u8) -> u64 fails { std.Malformed } {
     b.to_u64()-32
 }
 
-priv fn generate(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio }
+priv fn generate(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process }
     fails { std.Malformed, std.Overflow, std.sys.IoError } {
     let path = ""
     let prompt = ""
+    let pipes = false
+    let victim: i32 = -1
     let limit: u64 = 48
     let i: u64 = 1
     while i < args.len() {
+        if args[i] == "--pipes" { pipes = true; i = i+1; continue }
         require_valid(i+1 < args.len())?
         if args[i] == "--corpus" { path = args[i+1].clone() }
         else if args[i] == "--prompt" { prompt = args[i+1].clone() }
+        else if args[i] == "--fail" {
+            require_valid(victim == -1 && (args[i+1] == "A" || args[i+1] == "B"))?
+            victim = if args[i+1] == "A" { 0 } else { 1 }
+        }
         else if args[i] == "--steps" { limit = std.num.parse_u64(args[i+1])? }
         else { fail std.Malformed { at: i } }
         i = i+2
     }
+    require_valid(pipes || victim == -1)?
     require_valid(prompt.len() >= 1 && prompt.len() <= 128 && limit > 0 && limit <= 129-prompt.len())?
     let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
@@ -225,6 +254,13 @@ priv fn generate(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio }
         if !allowed[i][best_char(head, states[i])] { errors = errors+1 }
         i = i+1
     }
+    if pipes {
+        let report = generate_pair(m, head, prompt, limit, victim, states.len(), errors)?
+        require_valid(report.stop != "close_error")?
+        let encoded = std.json.encode(report)
+        std.sys.Stdio.write_out("$encoded\n")?
+        return 0
+    }
     let ctx = fresh_context()
     let calls = Vec.filled<u64>(4, 0)
     let output = Vec.new<u8>()
@@ -239,7 +275,7 @@ priv fn generate(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio }
         if token == 95 { stop = "eos"; break }
         output.push((token+32).to_u8())
     }
-    let report = Generation { scope: "local-character-moe", completion: std.text.from_utf8(output)?, stop,
+    let report = Generation { scope: "local-character-moe", workers: Vec.new<ProcessResult>(), retries: 0, completion: std.text.from_utf8(output)?, stop,
         samples: states.len(), fit_errors: errors, cache_positions: ctx.keys.len(), expert_calls: move calls }
     let encoded = std.json.encode(report)
     std.sys.Stdio.write_out("$encoded\n")?

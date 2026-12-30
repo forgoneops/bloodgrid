@@ -94,6 +94,17 @@ Use a trusted printable ASCII corpus of up to 1024 bytes, one independent sequen
 
 `completion` excludes the prompt. `stop` is `eos` for a learned line ending or `limit` for the step cap. `expert_calls` and `cache_positions` count only prompt processing and generation. `fit_errors` counts training positions where the highest-scoring class is not among the observed continuations for that state. It is not a held-out score. For the included corpus, `The station` is a training prefix: completing it demonstrates the inference path, not general language ability. This is not a pretrained checkpoint loader.
 
+### Two-process expert decoding (Linux)
+
+```sh
+./matrix generate --corpus examples/lines.txt --prompt 'The station' --pipes
+./matrix generate --corpus examples/lines.txt --prompt 'The station' --pipes --fail A
+```
+
+The parent fits the readout locally and owns attention, KV state and sampling. During prompt processing and generation, it sends one activation to each of two persistent child processes before reading either reply. Workers independently construct the same seeded decoder. Each returns one selected SwiGLU projection. The parent checks the position and expert tag, then mixes the vectors in serial order. This splits computation, not memory. It does not involve HTTP or phones.
+
+`--fail A` or `--fail B` deliberately exits that worker after the gate projection at the final prompt position. The survivor retries only the interrupted expert, then executes both experts serially for subsequent positions. The parent never advances the cache twice for the same position. Other I/O errors, invalid frames or a deadline failure abort generation instead of returning partial text. Reads and normal worker exits share a five-second deadline after fitting. Linux procfs is required. `MATRIX_NATIVE=./matrix node verify.mjs` compares both failure cases and the healthy pair against serial decoding and checks child cleanup.
+
 ### Native HTTP station
 
 Build the native CLI above. Start in the repository root so the station can preload the browser assets. The station itself runs in Blood. The page uses JavaScript for the DOM and HTTP, and Blood/Wasm for computation.

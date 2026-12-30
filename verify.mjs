@@ -75,6 +75,28 @@ for(const mode of ['none','A','B']) {
   console.log(mode,r.workers,r.total_ipc_ns,'ns')
 }
 if(process.env.MATRIX_NATIVE && process.platform==='linux') {
+  function generate(...flags) {
+    const r=spawnSync(process.env.MATRIX_NATIVE,['generate','--corpus','examples/lines.txt',
+      '--prompt','The station',...flags],{timeout:10000,encoding:'utf8'})
+    assert.ifError(r.error)
+    assert.equal(r.status,0,r.stderr)
+    return JSON.parse(r.stdout)
+  }
+  const serial=generate()
+  assert.equal(serial.stop,'eos')
+  assert.equal(serial.completion,' shares the work.')
+  for(const mode of ['none','A','B']) {
+    const report=generate('--pipes',...(mode==='none'?[]:['--fail',mode]))
+    for(const field of ['completion','stop','cache_positions','expert_calls','samples','fit_errors'])
+      assert.deepEqual(report[field],serial[field])
+    assert.equal(report.retries,mode==='none'?0:1)
+    assert.deepEqual(report.workers.map(w=>w.code),[mode==='A'?73:0,mode==='B'?73:0])
+    for(const {pid} of report.workers) {
+      assert(pid>0)
+      assert.throws(()=>process.kill(pid,0),err=>err.code==='ESRCH')
+    }
+    console.log('Decode',mode,report.completion,report.cache_positions,report.expert_calls,report.retries)
+  }
   const stalled=nativePipes('stall',1)
   assert.equal(stalled.verdict,'NO-GO')
   assert.equal(stalled.reason,'Deadline exceeded')

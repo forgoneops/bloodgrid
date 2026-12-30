@@ -1,0 +1,230 @@
+namespace matrix
+
+// One active round, fixed number of page slots. Only small job descriptors
+// cross the wire. The station streams one bank at a time during verification.
+priv struct Room {
+    pages: i32, paired: i32, state: Vec<i32>, tickets: Vec<str>, used: Vec<bool>,
+    previous: Vec<str>, report: str, expires: u64, run: u64, seed: i32,
+}
+@derive(std.Json)
+priv struct Reply { key: str, values: Vec<i32> }
+@derive(std.Json)
+priv struct Ticket { key: str }
+
+priv fn nonce() -> str needs { std.sys.Random } fails { std.Malformed } {
+    let raw = std.sys.Random.bytes(16) ?? Vec.new<u8>()
+    require_valid(raw.len() == 16)?
+    std.enc.hex_str(raw)
+}
+
+priv fn http_send(fd: std.os.Fd, status: str, mime: str, data: [u8]) needs { std.sys.Net } fails { std.sys.IoError } {
+    let header = "HTTP/1.1 $status\r\nConnection: close\r\nContent-Type: $mime\r\nContent-Length: ${data.len()}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'\r\n\r\n"
+    std.sys.Net.send(fd, header)?
+    std.sys.Net.send(fd, data)?
+}
+
+priv fn answer(fd: std.os.Fd, data: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    http_send(fd, "200 OK", "application/json", data)?
+}
+
+priv fn complete_room(mut room: Room) fails { std.Malformed } {
+    let scratch = Vec.filled<i32>(262144, 0)
+    require_valid(round_finish(mut room.state, mut scratch) == 1)?
+    let state = room.state.view_of()
+    let mode = if state[1] == 1 { "paired" } else { "strict" }
+    let correct = if state[1] == 1 { "null" } else { "true" }
+    let output = Vec.new<i32>()
+    let i: u64 = 1
+    while i < state[0].to_u64() {
+        output.push(state[13+8*i])
+        i = i + 2
+    }
+    let values = Vec.new<i32>()
+    i = 0
+    while i < state[0].to_u64() {
+        values.push(state[12+8*i])
+        i = i + 1
+    }
+    let results = std.json.encode(values)
+    let vector = std.json.encode(output)
+    room.report = "{\"run\":${room.run},\"seed\":${room.seed},\"mode\":\"$mode\",\"correct\":$correct,\"participants\":${room.tickets.len()},\"commits\":1,\"remote\":${state[0]-state[3]},\"recovered\":${state[3]},\"mismatches\":${state[4]},\"local_evaluations\":${state[5]},\"result\":$results,\"output\":$vector}"
+    room.previous = std.mem.take(mut room.tickets)
+    room.used.clear()
+    room.expires = 0
+}
+
+priv fn api_call(fd: std.os.Fd, path: str, body: str, mut room: Room)
+    needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if path == "/mode" { return answer(fd, "{\"moe\":false}")? }
+    let now = std.perf.now_ns()
+    if room.expires != 0 && now >= room.expires { complete_room(mut room)? }
+    if path == "/join" {
+        if room.tickets.len() >= room.pages.to_u64() { return http_send(fd, "429 Busy", "application/json", "{}")? }
+        let key = nonce()?
+        if room.tickets.is_empty() {
+            room.run = room.run + 1
+            room.seed = (now % 65536).to_i32()
+            require_valid(round_open(mut room.state, room.pages, room.seed, room.paired) > 0)?
+            room.expires = now + 3500000000
+        }
+        let page = room.tickets.len().to_i32()
+        let mode = if room.state[1] == 1 { "paired" } else { "strict" }
+        let blocks = ""
+        let i: u64 = 0
+        while i < room.state[0].to_u64() {
+            let k = 6 + 8*i
+            if room.state[k] == page || room.state[k+1] == page {
+                if !blocks.is_empty() { blocks.push(",") }
+                blocks.push("[$i,${room.state[k+2]},${room.state[k+3]}]")
+            }
+            i = i + 1
+        }
+        room.tickets.push(key.clone())
+        room.used.push(false)
+        return answer(fd, "{\"page\":$page,\"mode\":\"$mode\",\"key\":\"$key\",\"blocks\":[$blocks]}")?
+    }
+    let pending = "{\"pending\":true}"
+    if path == "/status" {
+        let ticket = std.json.decode<Ticket>(body)?
+        if room.previous.contains(ticket.key) { return answer(fd, room.report)? }
+        if room.tickets.contains(ticket.key) { return answer(fd, pending)? }
+    }
+    if path == "/result" {
+        let reply = std.json.decode<Reply>(body)?
+        let page: u64 = 0
+        while page < room.tickets.len() {
+            if room.tickets[page] == reply.key && !room.used[page] {
+                require_valid(reply.values.len() == 4)?
+                let next = room.state.clone()
+                let i: u64 = 0
+                let j: u64 = 0
+                while i < next[0].to_u64() {
+                    let k = 6 + 8*i
+                    if next[k] == page.to_i32() || next[k+1] == page.to_i32() {
+                        require_valid(j < 4 && round_submit(mut next, page.to_i32(), i.to_i32(), reply.values[j]) == 1)?
+                        j = j + 1
+                    }
+                    i = i + 1
+                }
+                require_valid(j == 4)?
+                room.state = move next
+                room.used[page] = true
+                if room.used.len() == room.pages.to_u64() && !room.used.contains(false) {
+                    complete_room(mut room)?
+                    return answer(fd, room.report)?
+                }
+                return answer(fd, pending)?
+            }
+            page = page + 1
+        }
+    }
+    http_send(fd, "409 Expired", "application/json", "{}")?
+}
+
+priv struct Site { html: Vec<u8>, css: Vec<u8>, js: Vec<u8>, banks: Vec<u8>, wasm: Vec<u8>, auth: str }
+
+// One bounded HTTP/1.x request per socket, no chunked bodies or pipelining.
+priv fn request(fd: std.os.Fd, site: Site, mut room: Room)
+    needs { std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.Overflow } {
+    let buf = std.bytes.Bytes.new()
+    let deadline = std.perf.now_ns() + 500000000
+    while buf.len() < 12288 && std.perf.now_ns() < deadline {
+        if std.sys.Net.readable(fd)? == 0 {
+            std.sys.Clock.sleep(std.time.millis(2))
+            continue
+        }
+        if std.sys.Net.recv_upto(fd, mut buf, 12288-buf.len())? == 0 { return }
+        let raw = std.text.from_utf8_slice(buf.view_of())?
+        let end = raw.find("\r\n\r\n") ?? raw.len()
+        if end == raw.len() { continue }
+        require_valid(end <= 8192)?
+        let lines = raw[0..end].clone().split("\r\n")
+        let first = lines[0].split(" ")
+        require_valid(first.len() == 3 && first[2] == "HTTP/1.1")?
+        let path = first[1]
+        if first[0] == "GET" {
+            if path == "/" { return http_send(fd, "200 OK", "text/html; charset=utf-8", site.html)? }
+            if path == "/screen.css" { return http_send(fd, "200 OK", "text/css", site.css)? }
+            if path == "/screen.js" { return http_send(fd, "200 OK", "text/javascript", site.js)? }
+            if path == "/banks.mjs" { return http_send(fd, "200 OK", "text/javascript", site.banks)? }
+            if path == "/matrix.wasm" { return http_send(fd, "200 OK", "application/wasm", site.wasm)? }
+            return http_send(fd, "404 Not Found", "text/plain", "Not found")?
+        }
+        let length: u64 = 0
+        let sized = false
+        let authorized = false
+        let i: u64 = 1
+        while i < lines.len() {
+            let line = lines[i]
+            let colon = line.find(":") ?? line.len()
+            require_valid(colon > 0 && colon < line.len())?
+            let name = std.text.ascii_lower_str(line[0..colon].clone())
+            let value = line[colon+1..line.len()].clone().trim()
+            require_valid(name != "transfer-encoding")?
+            if name == "authorization" {
+                require_valid(!authorized)?
+                authorized = value == site.auth
+            }
+            if name == "content-length" {
+                require_valid(!sized)?
+                length = numeric(value, false)?.to_u64()
+                require_valid(length <= 4096)?
+                sized = true
+            }
+            i = i + 1
+        }
+        if first[0] != "POST" || !authorized { return http_send(fd, "403 Forbidden", "application/json", "{}")? }
+        if raw.len() < end+4+length { continue }
+        require_valid(raw.len() == end+4+length)?
+        return api_call(fd, path, raw[end+4..raw.len()], mut room)?
+    }
+    http_send(fd, "408 Timeout", "application/json", "{}")?
+}
+
+priv fn close_socket(move fd: std.os.Fd) needs { std.sys.Net } { std.sys.Net.close(move fd) ?? () }
+
+priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let pages: i32 = 1
+    let paired: i32 = 0
+    let host = "127.0.0.1"
+    let port: u64 = 8765
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i]
+        i = i + 1
+        if flag == "--paired" { paired = 1 }
+        else {
+            require_valid(i < args.len())?
+            if flag == "--pages" { pages = numeric(args[i], true)? }
+            else if flag == "--port" { port = std.num.parse_u64(args[i])? }
+            else if flag == "--host" { host = args[i].clone() }
+            else { fail std.Malformed { at: i } }
+            i = i + 1
+        }
+    }
+    require_valid(pages <= 8 && port <= 65535 && !host.contains(":") && host != "0.0.0.0")?
+    let address = std.sys.SocketAddr.parse_ip(host, port.to_u16())?
+    let secret = nonce()?
+    let site = Site { html: std.sys.Fs.read("index.html")?, css: std.sys.Fs.read("screen.css")?,
+        js: std.sys.Fs.read("screen.js")?, wasm: std.sys.Fs.read("matrix.wasm")?,
+        banks: std.sys.Fs.read("banks.mjs")?, auth: "Bearer $secret" }
+    let room = Room { pages, paired, state: Vec.filled<i32>(262, 0), tickets: Vec.new<str>(), used: Vec.new<bool>(),
+        previous: Vec.new<str>(), report: "", expires: 0, run: 0, seed: 0 }
+    let listener = std.sys.Net.listen(address, std.sys.ListenOptions { backlog: 64 })?
+    defer close_socket(move listener)
+    let bound = std.sys.Net.local_port(listener)?
+    std.sys.Stdio.write_out("http://$host:$bound/#$secret\n")?
+    while true {
+        let fd = std.sys.Net.accept_nonblocking(listener)?
+        defer close_socket(move fd)
+        try { request(fd, site, mut room)? } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Station: connection interrupted") },
+            _ => {
+                std.sys.Stdio.eprintln("Station: invalid request")
+                http_send(fd, "400 Bad Request", "application/json", "{}") ?? ()
+            },
+        }
+    }
+    0
+}

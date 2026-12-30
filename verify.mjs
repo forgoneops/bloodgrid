@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import {spawnSync} from 'node:child_process'
+import {spawn,spawnSync} from 'node:child_process'
+import {once} from 'node:events'
 import {banks} from './banks.mjs'
 import {station} from './station.mjs'
 import {core,reference,Ledger,allocate,wasm} from './engine.mjs'
@@ -82,13 +83,47 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
 }
 const timeout=cli(1,'ipc','--timeout-ms','1')
 assert(timeout.reaped && !timeout.commits)
-const records=[]
-const server=station('test',r=>records.push(r))
-await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
-const base='http://127.0.0.1:'+server.address().port
-const post=(path,data)=>fetch(base+path,{method:'POST',headers:{Authorization:'Bearer test'},body:JSON.stringify(data)})
+// Run the same HTTP scenarios against either station. Never log the link.
+const nativeHTTP=process.env.MATRIX_NATIVE
+async function openStation(pages,paired=false) {
+  if(!nativeHTTP) {
+    const records=[]
+    const s=station('test',r=>records.push(r),paired)
+    await new Promise(resolve=>s.listen(0,'127.0.0.1',resolve))
+    return {base:'http://127.0.0.1:'+s.address().port,secret:'test',records,close(){s.close();s.closeAllConnections()}}
+  }
+  const child=spawn(nativeHTTP,['serve','--port','0','--pages',String(pages),...(paired?['--paired']:[])],
+    {stdio:['ignore','pipe','inherit'],timeout:20000})
+  const done=once(child,'exit')
+  async function close(){child.kill();await done}
+  try {
+    const [line]=await once(child.stdout,'data',{signal:AbortSignal.timeout(3000)})
+    const link=new URL(line.toString().trim())
+    assert(/^[a-f0-9]{32}$/.test(link.hash.slice(1)))
+    return {base:link.origin,secret:link.hash.slice(1),close}
+  } catch(e) {await close();throw e}
+}
+async function submit(s,path,data) {
+  const send=(route,payload)=>fetch(s.base+route,{method:'POST',headers:{Authorization:'Bearer '+s.secret},
+    body:JSON.stringify(payload),signal:AbortSignal.timeout(6000)})
+  let response=await send(path,data)
+  for(let i=0;response.ok && path==='/result' && (await response.clone().json()).pending;i++) {
+    assert(i<40)
+    await new Promise(resolve=>setTimeout(resolve,150))
+    response=await send('/status',{key:data.key})
+  }
+  return response
+}
+const server=await openStation(8)
+const base=server.base
+const post=(path,data)=>submit(server,path,data)
 try {
   assert.equal((await fetch(base+'/join',{method:'POST'})).status,403)
+  if(nativeHTTP) {
+    assert.equal((await fetch(base+'/README.md')).status,404)
+    for(const asset of ['/','/screen.js','/banks.mjs','/screen.css']) assert.equal((await fetch(base+asset)).status,200)
+    assert.equal((await (await post('/mode',{})).json()).moe,false)
+  }
   const module=await WebAssembly.compile(await (await fetch(base+'/matrix.wasm')).arrayBuffer())
   const pages=Array.from({length:8},(_,page)=>{
     const mod=new WebAssembly.Instance(module).exports
@@ -114,8 +149,9 @@ try {
     if(!i) values[0]++
     return (await post('/result',{key,values})).json()
   }))
-  assert.equal(records.length,1)
-  const [r]=records
+  const [r]=replies
+  if(!nativeHTTP) assert.deepEqual(server.records,[r])
+  for(const other of replies) assert.deepEqual(other,r)
   assert.equal(r.mode,'strict')
   assert.equal(r.local_evaluations,32)
   assert.equal(r.mismatches,1)
@@ -131,7 +167,7 @@ try {
     assert.equal(y,2*projection(2*i)+projection(2*i+1))
   }
   console.log('PASS: isolated resident banks and memory mutation, allocation, pipes, timeout, 8 loopback clients, one dropout and one incorrect projection')
-} finally {server.close();server.closeAllConnections()}
+} finally {await server.close()}
 
 // Verify the coordinator boundary directly, including duplicate admission,
 // stale replies after commit and strict fallback with only one page.
@@ -163,11 +199,9 @@ try {
   assert.deepEqual([...new Int32Array(core.memory.buffer,state,6)],[4,0,1,4,1,4])
 } finally {core.blood_free(state,262*4);core.blood_free(scratch,1048576)}
 
-const paired=station('test',()=>{},true)
-await new Promise(resolve=>paired.listen(0,'127.0.0.1',resolve))
+const paired=await openStation(3,true)
 const request=async(path,data)=>{
-  const res=await fetch('http://127.0.0.1:'+paired.address().port+path,{
-    method:'POST',headers:{Authorization:'Bearer test'},body:JSON.stringify(data)})
+  const res=await submit(paired,path,data)
   assert.equal(res.status,200)
   return res.json()
 }
@@ -203,4 +237,4 @@ try {
     assert.deepEqual(r.result,Array.from({length:6},(_,i)=>truth.get(i)))
     console.log('PASS: paired', {remote:r.remote,local:r.local_evaluations,disagreements:r.mismatches})
   }
-} finally {paired.close();paired.closeAllConnections()}
+} finally {await paired.close()}

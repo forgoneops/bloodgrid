@@ -73,7 +73,14 @@ start.onclick=async()=>{
     const t=performance.now();
     if(job.mode==='strict') cache.prepare(job.page);
     const values=job.blocks.map(([,a,b])=>model?model.project(a,b):cache.evaluate(a,b));
-    const result=await post('/result',{key:job.key,values});
+    let result=await post('/result',{key:job.key,values});
+    const deadline=performance.now()+6000;
+    while(result.pending) {
+      if(document.hidden || performance.now()>=deadline) throw Error('Round expired. Keep this page visible and try again.');
+      el('status').textContent='Your work arrived. Waiting for the other pages.';
+      await new Promise(resolve=>setTimeout(resolve,150));
+      result=await post('/status',{key:job.key});
+    }
     const paired=result.mode==='paired';
     if((!paired && !result.correct) || result.commits!==1) throw Error('Result did not match the station.');
     el('time').textContent=Math.round(performance.now()-t)+' ms';

@@ -93,14 +93,22 @@ priv fn project(block: i32, x: i32, start: i32, stop: i32) -> i32 {
 // Toy sparse layer. Two distinct experts out of four per input. The first
 // receives twice the weight of the second. No trained parameters.
 @export("gate")
-pub fn gate(x: i32, rank: i32) -> i32 {
+pub fn export_gate(x: i32, rank: i32) -> i32 {
+    gate(x, rank)
+}
+
+priv fn gate(x: i32, rank: i32) -> i32 {
     let pivot = (x * 3 + x / 7) % 4
     if rank == 0 { return pivot }
     (pivot + 1 + x % 3) % 4
 }
 
 @export("mix")
-pub fn mix(first: i32, second: i32) -> i32 {
+pub fn export_mix(first: i32, second: i32) -> i32 {
+    mix(first, second)
+}
+
+priv fn mix(first: i32, second: i32) -> i32 {
     2 * first + second
 }
 
@@ -129,7 +137,11 @@ priv fn verdict(required: i32, available: i32, missing: i32, over: i32) -> i32 {
 // Each page holds four resident banks of 262144 signed 32-bit coefficients each.
 // Seed depends on the bank, not the session. No weights cross the wire.
 @export("prepare_bank")
-pub fn prepare_bank(mut weights: [i32], expert: i32) -> i32 {
+pub fn export_prepare_bank(mut weights: [i32], expert: i32) -> i32 {
+    prepare_bank(mut weights, expert)
+}
+
+priv fn prepare_bank(mut weights: [i32], expert: i32) -> i32 {
     if weights.len() != 262144 || expert < 0 || expert >= 32 { return 0 }
     let i: u64 = 0
     let state: i32 = expert + 1
@@ -144,7 +156,11 @@ pub fn prepare_bank(mut weights: [i32], expert: i32) -> i32 {
 // The largest possible dot product is bounded by 262144 * 15 * 11.
 // A malformed buffer is rejected before use by the browser host.
 @export("resident")
-pub fn resident(weights: [i32], x: i32) -> i32 {
+pub fn export_resident(weights: [i32], x: i32) -> i32 {
+    resident(weights, x)
+}
+
+priv fn resident(weights: [i32], x: i32) -> i32 {
     if weights.len() != 262144 || x < 0 || x > 65535 { return -2147483647 }
     let value: i32 = 0
     let state = x
@@ -156,14 +172,22 @@ pub fn resident(weights: [i32], x: i32) -> i32 {
 }
 
 @export("block_input")
-pub fn block_input(seed: i32, index: i32) -> i32 {
+pub fn export_block_input(seed: i32, index: i32) -> i32 {
+    block_input(seed, index)
+}
+
+priv fn block_input(seed: i32, index: i32) -> i32 {
     (seed + 11 * (index / 2)) % 65536
 }
 
 // A page stores four lanes, other pages own disjoint banks. Adjacent
 // requests use different pages when possible, different lanes otherwise.
 @export("bank_id")
-pub fn bank_id(page: i32, x: i32, index: i32) -> i32 {
+pub fn export_bank_id(page: i32, x: i32, index: i32) -> i32 {
+    bank_id(page, x, index)
+}
+
+priv fn bank_id(page: i32, x: i32, index: i32) -> i32 {
     if page < 0 || page >= 8 { return -1 }
     page * 4 + gate(x, index % 2)
 }
@@ -173,7 +197,11 @@ pub fn bank_id(page: i32, x: i32, index: i32) -> i32 {
 // primary, replica (-1 for strict), bank, input, reply A, reply B, result, mix.
 // A separate caller-owned slice isolates each live round. No global session.
 @export("round_open")
-pub fn round_open(mut state: [i32], pages: i32, seed: i32, peers: i32) -> i32 {
+pub fn export_round_open(mut state: [i32], pages: i32, seed: i32, peers: i32) -> i32 {
+    round_open(mut state, pages, seed, peers)
+}
+
+priv fn round_open(mut state: [i32], pages: i32, seed: i32, peers: i32) -> i32 {
     if state.len() != 262 || pages < 1 || pages > 8 || seed < 0 || seed > 65535 { return 0 }
     let paired = peers == 1 && pages > 1
     let count = if paired { pages * 2 } else { pages * 4 }
@@ -205,7 +233,11 @@ pub fn round_open(mut state: [i32], pages: i32, seed: i32, peers: i32) -> i32 {
 // HTTP maps an opaque, single-use ticket to a page. Only the two owners
 // selected by Blood may contribute, once each, before the commit barrier.
 @export("round_submit")
-pub fn round_submit(mut state: [i32], page: i32, index: i32, value: i32) -> i32 {
+pub fn export_round_submit(mut state: [i32], page: i32, index: i32, value: i32) -> i32 {
+    round_submit(mut state, page, index, value)
+}
+
+priv fn round_submit(mut state: [i32], page: i32, index: i32, value: i32) -> i32 {
     if state.len() != 262 || state[2] != 0 || page < 0 || page >= 8 { return 0 }
     if index < 0 || index >= state[0] || index >= 32 { return 0 }
     if value < -43253760 || value > 43253760 { return 0 }
@@ -229,7 +261,11 @@ pub fn round_submit(mut state: [i32], page: i32, index: i32, value: i32) -> i32 
 // Strict: re-evaluate all. Paired: only re-evaluate disagreements or
 // absent peers. Equal wrong answers are possible and are not verification.
 @export("round_finish")
-pub fn round_finish(mut state: [i32], mut scratch: [i32]) -> i32 {
+pub fn export_round_finish(mut state: [i32], mut scratch: [i32]) -> i32 {
+    round_finish(mut state, mut scratch)
+}
+
+priv fn round_finish(mut state: [i32], mut scratch: [i32]) -> i32 {
     if state.len() != 262 || scratch.len() != 262144 || state[2] != 0 { return 0 }
     if state[0] < 1 || state[0] > 32 || state[0] % 2 != 0 { return 0 }
     let k: u64 = 6

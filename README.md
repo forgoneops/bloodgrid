@@ -115,13 +115,23 @@ Open the printed private link and select **Generate text**. The default is loopb
 
 Run `./matrix serve --text --pages 4` for one expert per page. Open the private link on all pages and start within 30 seconds. With multiple pages, the station initially assigns ownership by expert ID modulo page count in join order. Each position selects two experts. If both belong to the same page, it computes both; idle pages poll without receiving activations. The station merges in router order and advances once. A page is not proof of a separate device.
 
-This mode uses an embedded copy of the six example lines and fixes the prompt to `The station`. It does not expose a custom corpus. The station fits the same readout as `generate`, owns attention and KV state, and sends a 64-value activation plus the assigned expert ID(s) at each position. The page returns its assigned projections and displays the evolving completion. The station recomputes both projections, uses matching results and substitutes its reference for disagreements. `remote` counts matches, not saved work. This proves an execution path, not speedup or extra RAM.
+This mode uses an embedded copy of the six example lines and fixes the prompt to `The station`. It does not expose a custom corpus. The station fits the same readout as `generate`, owns attention and KV state, and sends a 64-value activation plus the assigned expert ID(s) at each position. The page returns its assigned projections and displays the evolving completion. By default the station recomputes both projections, uses matching results and substitutes its reference for disagreements. `remote` counts accepted client projections including any unchecked ones, not saved work. This proves an execution path, not speedup or extra RAM.
 
 Each Blood/Wasm slot holds three 64×64 F32 matrices (48 KiB). Two pages reserve 96 KiB each, three reserve 96/48/48 KiB, and four reserve 48 KiB each when active. With one page, both experts run through one replaceable slot. These figures exclude tags, activations, Wasm heap and browser overhead. The seeded demo generates weights on demand. The station retains the full model. Closing a run releases the client slots.
 
 A ticket, position and ordered expert IDs bind each reply. A duplicate cannot advance the cache. If projections are still missing after 1.5 seconds, the next idle page to poll can take over the stalled owners and keep their experts for the rest of the run. The station preserves completed projections and the current KV position. Slow pages can be retired even when connected. Late submissions and weight requests from retired owners are rejected. The survivor reuses its existing slots, so collisions can increase downloads. The seven-second step deadline does not reset: without a live replacement before expiry, restart from the prompt.
 
 The checkpoint test also drops one of two clients mid-generation, checks late result and weight rejection, and compares the survivor's completion and expert counts with serial decoding. `MATRIX_NATIVE=./matrix node verify.mjs` exercises the HTTP client module and served Wasm in Node against the native station, including a wrong coordinate and replay attempts. This does not test the DOM or iOS.
+
+### Optional sampling for trusted pages only
+
+```sh
+./matrix serve --text --pages 4 --trusted-sample
+```
+
+Leave the flag off for full verification. With sampling, the station checks both projections at the first position and at one randomly selected position per group of four. It also recomputes invalid vectors. A detected disagreement, page takeover or unavailable randomness switches the rest of the run to full verification. A finite but incorrect unchecked vector can change subsequent KV state and output. Later checks do not repair earlier unchecked work. Never use sampling to establish correctness or with untrusted peers.
+
+The report distinguishes `checks` (local reference projections during decoding), `unchecked`, `recovered` (replacements) and `escalated` (full checks triggered). These counts exclude fitting and are not timings. The UI shows the policy before starting and the actual counts on completion. `MATRIX_NATIVE=./matrix node verify.mjs` compares a sampled four-page completion to serial output and injects a first-position error with two pages to exercise escalation.
 
 ### Save a fitted character model and serve its experts
 
@@ -132,7 +142,7 @@ The checkpoint test also drops one of two clients mid-generation, checks late re
 
 Use a new output path. Export writes binary SafeTensors to stdout. Only the readout is fitted; the other parameters are frozen. The native station reads all 20 F32 tensors into memory at startup, without fitting or consulting the corpus. This fixed Matrix v1 character model is not a general LLM loader. It expects `matrix.v1.*.weight` tensors of width 64: embedding (95 rows), position (128), q/k/v/o (64 each), router (4), experts.0 through experts.3 with gate/up/down (64 each), and head (96). Selected tensors must be finite and disjoint. Use a trusted, stable file. This is not a general file validator.
 
-This option is loopback-only. Use only non-sensitive examples: each participant can receive the experts assigned to it over time. On a slot miss, the page fetches the assigned 49,152-byte triple for its current ticket and position. A hit skips the request. The browser has transient HTTP buffers in addition to the Wasm slot. The station still checks every projection. With two or four pages the example needed four expert downloads in total (196,608 bytes), versus 36 with the previous two-page rotating slots. This counts weight payload only, not activations, polling or HTTP overhead. A single page still reloads on switches. This mode tests correctness and bounded resident weight storage, not throughput.
+This option is loopback-only. Use only non-sensitive examples: each participant can receive the experts assigned to it over time. On a slot miss, the page fetches the assigned 49,152-byte triple for its current ticket and position. A hit skips the request. The browser has transient HTTP buffers in addition to the Wasm slot. The station checks every projection by default. With two or four pages the example needed four expert downloads in total (196,608 bytes), versus 36 with the previous two-page rotating slots. This counts weight payload only, not activations, polling or HTTP overhead. A single page still reloads on switches. This mode tests correctness and bounded resident weight storage, not throughput.
 
 ### Native HTTP station
 

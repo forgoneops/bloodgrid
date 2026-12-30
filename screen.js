@@ -84,9 +84,12 @@ async function generateText() {
   el('values').textContent=`${result.cache_positions} positions. Expert calls: ${result.expert_calls.join(', ')}. This page: ${result.localSlot.weightBytes/1024} KiB of weights, ${result.localSlot.loads} loads, ${result.localSlot.hits} reuses.`;
   el('details').hidden=false;
   el('devices').textContent=textPages-result.takeovers;
-  el('status').textContent=result.takeovers?
-    `Finished after ${result.takeovers} page handoff(s). The station replaced ${result.recovered} projections.`:
-    `Station verified every projection and replaced ${result.recovered}.`;
+  const total=result.checks+result.unchecked;
+  el('tag').textContent=result.sampled?'TRUSTED · SAMPLED':'FULL VERIFICATION';
+  el('status').textContent=`Station checked ${result.checks} of ${total} projections and replaced ${result.recovered}.`+
+    (result.takeovers?` Page handoffs: ${result.takeovers}.`:'')+
+    (result.escalated?' Switched to full checks.':'')+
+    (result.unchecked?` ${result.unchecked} remain unchecked.`:'');
   document.body.dataset.mode='done';
 }
 start.onclick=async()=>{
@@ -169,6 +172,10 @@ start.onclick=async()=>{
       el('title').textContent='Finish the line.';
       el('hint').textContent=textPages>1?`“${prefix}…” Open this link on ${textPages} screens. Each keeps its own experts.`:`“${prefix}…” This page computes two experts per character. The station chooses the next character.`;
       el('status').textContent=mode.file?'Local checkpoint. Only assigned expert weights are sent.':'A tiny model fitted on six example lines. Keep this page visible.';
+      if(mode.sampled) {
+        el('tag').textContent='TRUSTED · SAMPLED';
+        el('status').textContent='Only some results are checked. Use trusted pages only. Errors may change the text.';
+      }
       start.textContent='Generate text';
       start.disabled=false;
       return;

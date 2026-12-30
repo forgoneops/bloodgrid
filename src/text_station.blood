@@ -39,6 +39,7 @@ pub fn text_slot(mut words: [u16], id: i32, input: [f32], mut output: [f32]) -> 
 }
 
 priv struct TextRun {
+    sampled: bool, checks: u64, audit: Vec<u8>,
     file: bool,
     model: Decoder, fit: Fitted, ctx: Context, pending: Vec<Work>, keys: Vec<str>,
     parts: Vec<Vec<f32>>, previous: Vec<str>, report: str,
@@ -53,6 +54,7 @@ priv struct TextReply { ids: Vec<u64>, key: str, position: u64, values: Vec<Vec<
 priv struct TextJob { takeovers: u64, pages: u64, owner: u64, file: bool, key: str, position: u64, input: Vec<f32>, ids: Vec<u64>, completion: str }
 @derive(std.Json)
 priv struct TextResult {
+    sampled: bool, checks: u64, unchecked: u64, escalated: bool,
     takeovers: u64, done: bool, completion: str, stop: str, cache_positions: u64,
     expert_calls: Vec<u64>, recovered: u64, remote: u64, commits: u64,
 }
@@ -63,7 +65,7 @@ priv fn new_text() -> TextRun fails { std.Malformed } {
     text_state(move model, move fit, false)
 }
 priv fn text_state(move model: Decoder, move fit: Fitted, file: bool) -> TextRun {
-    TextRun { file, model: move model, fit: move fit, ctx: fresh_context(), pending: Vec.new<Work>(),
+    TextRun { sampled: false, checks: 0, audit: Vec.new<u8>(), file, model: move model, fit: move fit, ctx: fresh_context(), pending: Vec.new<Work>(),
         keys: Vec.new<str>(), parts: Vec.new<Vec<f32>>(), previous: Vec.new<str>(), report: "",
         owners: Vec.new<u64>(), retired: Vec.new<bool>(), takeovers: 0, rescue_at: 0,
         deadline: 0, output: Vec.new<u8>(), calls: Vec.filled<u64>(4, 0), recovered: 0 }
@@ -131,7 +133,7 @@ priv fn rescue_text(mut run: TextRun, slot: u64, now: u64) {
 priv fn text_api(fd: std.os.Fd, path: str, body: str, pages: i32, mut run: TextRun)
     needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let prompt = "The station"
-    if path == "/mode" { return answer(fd, "{\"text\":true,\"file\":${run.file},\"pages\":$pages,\"prompt\":\"$prompt\"}")? }
+    if path == "/mode" { return answer(fd, "{\"text\":true,\"sampled\":${run.sampled},\"file\":${run.file},\"pages\":$pages,\"prompt\":\"$prompt\"}")? }
     let now = std.perf.now_ns()
     if path == "/join" {
         if now >= run.deadline {
@@ -140,6 +142,12 @@ priv fn text_api(fd: std.os.Fd, path: str, body: str, pages: i32, mut run: TextR
             run.ctx = fresh_context()
             run.output.clear()
             run.recovered = 0
+            run.checks = 0
+            if run.sampled {
+                // One random fully checked position in each group of four.
+                // No randomness available means full verification.
+                run.audit = std.sys.Random.bytes(32) ?? Vec.new<u8>()
+            }
             run.takeovers = 0
             run.retired = Vec.filled<bool>(pages.to_u64(), false)
             run.owners.clear()
@@ -203,9 +211,18 @@ priv fn text_api(fd: std.os.Fd, path: str, body: str, pages: i32, mut run: TextR
     let i: u64 = 0
     while i < reply.values.len() {
         let index = ranks[i]
-        let reference = project_step(run.model, run.pending[0].ids[index], run.pending[0].input, false)?
-        if reply.values[i] == reference { run.parts[index] = reply.values[i].clone() }
-        else { run.parts[index] = move reference; run.recovered = run.recovered+1 }
+        let valid = reply.values[i].len() == 64
+        for value in reply.values[i] { if !std.f32.is_finite(value) { valid = false } }
+        let step = pos-1
+        let full = !run.sampled || run.recovered > 0 || run.takeovers > 0 || run.audit.len() != 32
+        if full || !valid || step == 0 || step%4 == run.audit[step/4].to_u64()%4 {
+            let reference = project_step(run.model, run.pending[0].ids[index], run.pending[0].input, false)?
+            run.checks = run.checks+1
+            if reply.values[i] == reference { run.parts[index] = reply.values[i].clone() }
+            else { run.parts[index] = move reference; run.recovered = run.recovered+1 }
+        } else {
+            run.parts[index] = reply.values[i].clone()
+        }
         i = i+1
     }
     if run.parts[0].is_empty() || run.parts[1].is_empty() { return answer(fd, text_job(run, slot)?)? }
@@ -218,7 +235,9 @@ priv fn text_api(fd: std.os.Fd, path: str, body: str, pages: i32, mut run: TextR
         if run.output.len() < 48 { return answer(fd, next_text(mut run, token, slot)?)? }
     }
     run.deadline = 0
-    let result = TextResult { takeovers: run.takeovers, done: true, completion: std.text.from_utf8_slice(run.output)?,
+    let result = TextResult { sampled: run.sampled, checks: run.checks, unchecked: 2*pos-run.checks,
+        escalated: run.sampled && (run.recovered > 0 || run.takeovers > 0 || run.audit.len() != 32),
+        takeovers: run.takeovers, done: true, completion: std.text.from_utf8_slice(run.output)?,
         stop: if token == 95 { "eos" } else { "limit" }, cache_positions: pos,
         expert_calls: run.calls.clone(), recovered: run.recovered, remote: 2*pos-run.recovered, commits: 1 }
     run.previous = std.mem.take(mut run.keys)

@@ -116,6 +116,9 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
       },job=>assert.equal(job.input.length,64))
       assert.equal((await submit(station,'/result',last)).status,409)
       for(const field of ['completion','stop','cache_positions','expert_calls']) assert.deepEqual(result[field],serial[field])
+      assert.equal(result.sampled,false)
+      assert.equal(result.unchecked,0)
+      assert.equal(result.checks,2*serial.cache_positions)
       assert.equal(result.recovered,+fault)
       assert.equal(result.remote,serial.cache_positions*2-result.recovered)
       console.log('HTTP decoder',result.completion,result.remote,result.recovered)
@@ -135,7 +138,7 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
   for(const [count,drop] of [[2,false],[4,false],[2,true]]) {
   const slots=Array.from({length:count},(_,i)=>i)
   const downloads=slots.map(()=>0)
-  const duo=await openStation(count,false,false,null,null,null,true,checkpoint)
+  const duo=await openStation(count,false,false,null,null,null,true,checkpoint,true)
   try {
     const {decodeText}=await import('./layer.mjs')
     const bytes=await (await fetch(duo.base+'/matrix.wasm')).arrayBuffer()
@@ -165,7 +168,7 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
           downloads[slot]++
           return payload
         }
-        if(!drop && data.position===12 && !injected) {data.values[0][63]+=1;injected=true}
+        if(!drop && count===2 && data.position===0 && !injected) {data.values[0][63]+=1;injected=true}
         const response=await submit(duo,path,data)
         assert.equal(response.status,200)
         if(data.position===0) assert.equal((await submit(duo,path,data)).status,409)
@@ -182,6 +185,8 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
       const result=survivors[0]
       for(const field of ['completion','stop','cache_positions','expert_calls']) assert.deepEqual(result[field],serial[field])
       assert.equal(result.takeovers,1)
+      assert.equal(result.escalated,true)
+      assert.equal(result.checks+result.unchecked,2*serial.cache_positions)
       assert.equal(result.recovered,0)
       assert.equal(result.remote,2*serial.cache_positions)
       assert.equal(result.commits,1)
@@ -202,8 +207,16 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
     for(const report of reports) assert.deepEqual(report,reports[0])
     console.log('Owners',count,'downloads',downloads,'same owner steps',shared)
     for(const field of ['completion','stop','cache_positions','expert_calls']) assert.deepEqual(results[0][field],serial[field])
-    assert.equal(results[0].recovered,1)
-    assert.equal(results[0].remote,2*serial.cache_positions-1)
+    const {checks,unchecked,escalated,sampled}=reports[0]
+    const total=2*serial.cache_positions
+    assert.equal(sampled,true)
+    assert.equal(escalated,injected)
+    assert.equal(checks+unchecked,total)
+    if(injected) assert.equal(checks,total)
+    else assert([14,16].includes(checks))
+    assert.equal(results[0].recovered,+injected)
+    assert.equal(results[0].remote,total-Number(injected))
+    console.log('Station', {checks,unchecked,escalated})
     console.log('Decode',ids.map(x=>x.length),results[0].completion,results[0].recovered)
   } finally {await duo.close()}
   }

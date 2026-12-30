@@ -40,7 +40,7 @@ async function main() {
   const text={type:'string'},list={...text,multiple:true}
   const options={json:{type:'boolean'},...({
     run:{donor:list,lost:text,unready:list,'target-mib':text,'block-mib':text,'budget-ms':text},
-    ipc:{fail:text,'timeout-ms':text},serve:{host:text,port:text}
+    ipc:{fail:text,'timeout-ms':text},serve:{host:text,port:text,paired:{type:'boolean'}}
   }[cmd]||{})}
   const {values:v}=parseArgs({args,options})
   let report
@@ -54,13 +54,13 @@ async function main() {
   } else if (cmd==='run') {
     report=simulate(v.donor??defaults,v.lost,v.unready,number(v['target-mib']??2048),number(v['block-mib']??256),number(v['budget-ms']??100))
   } else if (cmd==='serve') {
-    return (await import('./station.mjs')).serve(v.host??'127.0.0.1',number(v.port??8844,65535))
+    return (await import('./station.mjs')).serve(v.host??'127.0.0.1',number(v.port??8844,65535),v.paired)
   } else {
     console.log(`CAESAR MATRIX / Blood + WebAssembly
 node matrix.mjs demo
 node matrix.mjs run [--donor ID:TOTAL:RESERVE:MS ...] [--lost ID] [--unready ID] [--target-mib N] [--block-mib N] [--budget-ms N]
 node matrix.mjs ipc [--fail A|B|none] [--timeout-ms N]
-node matrix.mjs serve [--host PRIVATE_IPV4] [--port N]
+node matrix.mjs serve [--host PRIVATE_IPV4] [--port N] [--paired]
 Add --json for compact results.`)
     if (cmd && cmd!=='--help') process.exitCode=2
     return

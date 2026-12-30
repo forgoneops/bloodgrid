@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {banks} from './banks.mjs'
 import {station} from './station.mjs'
-import {core,reference,Ledger,allocate} from './engine.mjs'
+import {core,reference,Ledger,allocate,wasm} from './engine.mjs'
 
 function cli(status,...args) {
   const r=spawnSync(process.execPath,['matrix.mjs',...args,'--json'],{encoding:'utf8',timeout:6000})
@@ -69,6 +69,9 @@ try {
   }))
   assert.equal(records.length,1)
   const [r]=records
+  assert.equal(r.mode,'strict')
+  assert.equal(r.local_evaluations,32)
+  assert.equal(r.mismatches,1)
   assert.equal(r.recovered,5)
   assert.equal(r.remote,27)
   assert(r.correct && r.commits===1 && replies.every(a=>a.run===r.run))
@@ -82,3 +85,61 @@ try {
   }
   console.log('PASS: isolated resident banks and memory mutation, allocation, pipes, timeout, 8 loopback clients, one dropout and one incorrect projection')
 } finally {server.close();server.closeAllConnections()}
+
+// Verify the coordinator boundary directly, including duplicate admission,
+// stale replies after commit and strict fallback with only one page.
+const state=core.blood_alloc(262*4,16)>>>0
+const scratch=core.blood_alloc(1048576,16)>>>0
+assert(state && scratch)
+try {
+  assert.equal(core.round_open(state,262,1,7,1),4)
+  assert.equal(core.round_submit(state,262,1,0,1),0)
+  assert.equal(core.round_submit(state,262,0,0,1),1)
+  assert.equal(core.round_submit(state,262,0,0,1),0)
+  assert.equal(core.round_finish(state,262,scratch,262144),1)
+  assert.equal(core.round_submit(state,262,0,1,1),0)
+  assert.equal(core.round_finish(state,262,scratch,262144),0)
+  assert.deepEqual([...new Int32Array(core.memory.buffer,state,6)],[4,0,1,4,1,4])
+} finally {core.blood_free(state,262*4);core.blood_free(scratch,1048576)}
+
+const paired=station('test',()=>{},true)
+await new Promise(resolve=>paired.listen(0,'127.0.0.1',resolve))
+const request=async(path,data)=>{
+  const res=await fetch('http://127.0.0.1:'+paired.address().port+path,{
+    method:'POST',headers:{Authorization:'Bearer test'},body:JSON.stringify(data)})
+  assert.equal(res.status,200)
+  return res.json()
+}
+try {
+  const compiled=new WebAssembly.Module(wasm)
+  const probes=Array.from({length:3},()=>{
+    const mod=new WebAssembly.Instance(compiled).exports
+    mod.__wasm_call_ctors()
+    return banks(mod)
+  })
+  for(const drop of [false,true]) {
+    const jobs=await Promise.all(Array.from({length:3},()=>request('/join')))
+    const truth=new Map(), answers=[]
+    for(const {page,blocks,key,mode} of jobs) {
+      assert.equal(mode,'paired')
+      assert.equal(blocks.length,4)
+      const values=blocks.map(([id,e,x])=>{
+        const cacheValue=probes[page].evaluate(e,x)
+        if(truth.has(id)) assert.equal(truth.get(id),cacheValue)
+        truth.set(id,cacheValue)
+        return cacheValue
+      })
+      if(drop && page===2) continue
+      if(drop && page===0) values[blocks.findIndex(([i])=>i===0)]++
+      answers.push(request('/result',{key,values}))
+    }
+    const [r]=await Promise.all(answers)
+    assert.equal(r.correct,null)
+    assert.equal(r.commits,1)
+    assert.equal(r.local_evaluations,drop?5:0)
+    assert.equal(r.mismatches,drop?1:0)
+    assert.equal(r.remote,drop?1:6)
+    assert.deepEqual(r.result,Array.from({length:6},(_,i)=>truth.get(i)))
+    console.log('PASS: paired', {remote:r.remote,local:r.local_evaluations,disagreements:r.mismatches})
+  }
+} finally {paired.close();paired.closeAllConnections()}

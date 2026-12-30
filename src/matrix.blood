@@ -135,3 +135,93 @@ pub fn bank_id(page: i32, x: i32, index: i32) -> i32 {
     if page < 0 || page >= 8 { return -1 }
     page * 4 + gate(x, index % 2)
 }
+
+// Round ABI: six header words (count, mode, closed, recovered, mismatches,
+// local evaluations), followed by up to 32 rows of eight words:
+// primary, replica (-1 for strict), bank, input, reply A, reply B, result, mix.
+// A separate caller-owned slice isolates each live round. No global session.
+@export("round_open")
+pub fn round_open(mut state: [i32], pages: i32, seed: i32, peers: i32) -> i32 {
+    if state.len() != 262 || pages < 1 || pages > 8 || seed < 0 || seed > 65535 { return 0 }
+    let paired = peers == 1 && pages > 1
+    let count = if paired { pages * 2 } else { pages * 4 }
+    state[0] = count
+    state[1] = if paired { 1 } else { 0 }
+    state[2] = 0
+    state[3] = 0
+    state[4] = 0
+    state[5] = 0
+    let k: u64 = 6
+    let i: i32 = 0
+    while i < count {
+        let owner = i % pages
+        let x = block_input(seed, i)
+        state[k] = owner
+        state[k+1] = if paired { (owner + 1) % pages } else { -1 }
+        state[k+2] = bank_id(owner, x, i)
+        state[k+3] = x
+        state[k+4] = -2147483647
+        state[k+5] = -2147483647
+        state[k+6] = 0
+        state[k+7] = 0
+        k = k + 8
+        i = i + 1
+    }
+    count
+}
+
+// HTTP maps an opaque, single-use ticket to a page. Only the two owners
+// selected by Blood may contribute, once each, before the commit barrier.
+@export("round_submit")
+pub fn round_submit(mut state: [i32], page: i32, index: i32, value: i32) -> i32 {
+    if state.len() != 262 || state[2] != 0 || page < 0 || page >= 8 { return 0 }
+    if index < 0 || index >= state[0] || index >= 32 { return 0 }
+    if value < -43253760 || value > 43253760 { return 0 }
+    let k: u64 = 6
+    let i: i32 = 0
+    while i < index {
+        k = k + 8
+        i = i + 1
+    }
+    if state[k] == page && state[k+4] == -2147483647 {
+        state[k+4] = value
+        return 1
+    }
+    if state[k+1] == page && state[k+5] == -2147483647 {
+        state[k+5] = value
+        return 1
+    }
+    0
+}
+
+// Strict: re-evaluate all. Paired: only re-evaluate disagreements or
+// absent peers. Equal wrong answers are possible and are not verification.
+@export("round_finish")
+pub fn round_finish(mut state: [i32], mut scratch: [i32]) -> i32 {
+    if state.len() != 262 || scratch.len() != 262144 || state[2] != 0 { return 0 }
+    if state[0] < 1 || state[0] > 32 || state[0] % 2 != 0 { return 0 }
+    let k: u64 = 6
+    let i: i32 = 0
+    while i < state[0] {
+        let a = state[k+4]
+        let b = state[k+5]
+        let paired = state[1] == 1
+        let missing = a == -2147483647 || (paired && b == -2147483647)
+        let value = a
+        if !paired || missing || a != b {
+            if prepare_bank(mut scratch, state[k+2]) != 1 { return 0 }
+            value = resident(scratch, state[k+3])
+            state[5] = state[5] + 1
+            if missing || a != value || (paired && b != value) {
+                state[3] = state[3] + 1
+                if !missing { state[4] = state[4] + 1 }
+            }
+        }
+        state[k+6] = value
+        if i % 2 == 1 { state[k+7] = mix(state[k-2], value) }
+        k = k + 8
+        i = i + 1
+    }
+    state[2] = 1
+    1
+}

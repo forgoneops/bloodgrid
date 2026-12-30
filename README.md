@@ -2,7 +2,7 @@
 
 Run a tiny sparse computation across browser tabs, then close one and see which work the station recovers. The same Blood module runs on the station, in child processes and in the browser. The browser does not need an app, a login or a connection to a cloud service.
 
-**Scope:** a fault-tolerance lab with generated inputs and coefficients. It does not extend system RAM, run a trained language model or benchmark phones. The coordinator computes a reference for every block. Verification costs work; this is not a speedup claim.
+**Scope:** a fault-tolerance lab with generated inputs and coefficients. It does not extend system RAM, run a trained language model or benchmark phones. By default the coordinator computes a reference for every block. Verification costs work; this is not a speedup claim.
 
 <img src="docs/phone.png" width="290" alt="The phone layout with four copper strands and the Join this round button">
 
@@ -31,11 +31,23 @@ This path targets foreground Safari with WebAssembly, Fetch and AbortController.
 
 **Trust boundary:** This is plain HTTP. The link fragment supplies a temporary bearer value, not encryption. A network observer can read requests and interfere with them. Use only a trusted isolated network, no port forwarding, no sensitive data. Restart to invalidate links. The station serves a fixed asset list and accepts numeric results, not programs. It does not persist sessions. Anyone with the link can join rounds while it runs.
 
+## Share verification across pages
+
+```sh
+node matrix.mjs serve --paired
+```
+
+Open the printed link on two or more pages and join the same round. On a private LAN use `--paired` alongside `--host`. One page automatically falls back to **strict** mode. In **paired** mode each page still runs four projections. Two distinct page tickets compute each logical block. Blood accepts matching replies and recomputes missing or conflicting blocks at the station. With eight pages this yields 16 logical blocks instead of 32. No device identities are verified. Two pages may run on the same phone or share the same bug. This mode is for trusted experiments only.
+
+`local_evaluations` counts projections performed by the coordinator. `remote` counts logical blocks accepted without recovery, not individual messages. `mismatches` excludes missing replies. `correct` is deliberately `null` in paired mode: agreement is not independent validation. `commits: 1` means the round completed once. The UI distinguishes **PAIRED** from **VERIFIED**.
+
+<img src="docs/paired.png" width="290" alt="Paired result screen explaining that matching pairs were not independently checked">
+
 ## Where the RAM goes
 
-Each participating page retains four 1 MiB banks in WebAssembly memory. Blood fills them from deterministic bank IDs, reusing them while the page keeps the same seat. Eight seats have 32 distinct banks, not 32 MiB of shared system RAM. This measures coefficient storage, not total browser memory or a guarantee against OS eviction. A round activates a subset of those banks. A new random seed changes the inputs each round. Only the assignments, input integers and results travel over HTTP.
+In strict mode each participating page retains four 1 MiB banks in WebAssembly memory. Blood fills them from deterministic bank IDs, reusing them while the page keeps the same seat. Eight seats have 32 distinct banks, not 32 MiB of shared system RAM. This measures coefficient storage, not total browser memory or a guarantee against OS eviction. A round activates a subset of those banks. A new random seed changes the inputs each round. Only the assignments, input integers and results travel over HTTP.
 
-The station uses one reusable 1 MiB scratch bank to regenerate the reference sequentially. `reference_ms` is separate from `elapsed_ms`, which starts after the reference is ready. Recovery uses the saved reference value. This design deliberately checks every projection, so it demonstrates placement and recovery, not an inference speedup. `verify.mjs` mutates a real coefficient buffer and checks that the result changes, then tests eight independent Wasm instances. No trained weights are included.
+The station uses one reusable 1 MiB scratch bank to regenerate the reference sequentially. `reference_ms` measures finalization, including any local projections. It is included in `elapsed_ms`, which runs from dispatch until commit. Paired mode uses the same page buffer size, loading requested banks on demand. `verify.mjs` mutates a real coefficient buffer and checks that the result changes, then tests eight independent Wasm instances. No trained weights are included.
 
 ## Command line
 
@@ -54,7 +66,7 @@ node verify.mjs
 
 ## Source and build
 
-`src/matrix.blood` owns placement, routing, admission, the cost model, two-of-four gating, integer dot products and mixing. `engine.mjs` owns host collections; JavaScript hosts handle CLI, clocks, child processes, HTTP, DOM and browser lifecycle. The pipe fixture keeps its 256-term dot product. Browser projections read 262144 signed 32-bit coefficients each. Adjacent pairs use distinct experts for the same input; the station mixes them with weights 2 and 1. This is a toy layer, not a trained router. No Python runtime is required.
+`src/matrix.blood` owns the browser round state, placement, routing, reply admission, replica comparison, recovery, commit, the cost model, two-of-four gating, integer dot products and mixing. `engine.mjs` owns host collections; JavaScript hosts handle CLI, clocks, child processes, HTTP, DOM and browser lifecycle. The pipe fixture keeps its 256-term dot product. Browser projections read 262144 signed 32-bit coefficients each. Adjacent pairs use distinct experts for the same input; the station mixes them with weights 2 and 1. This is a toy layer, not a trained router. No Python runtime is required.
 
 Rebuild with [Blood](https://github.com/anomalyco/blood) 0.0.26, Clang with wasm32 support and `wasm-ld` on PATH (or set `BLOOD_WASM_LD` to its absolute path):
 

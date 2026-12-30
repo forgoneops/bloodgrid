@@ -383,3 +383,61 @@ pub fn dispatch_commit(mut jobs: [i32]) -> i32 {
     jobs[1] = 1
     1
 }
+
+// Four public demo vectors, top two of four experts. The station uses
+// the existing dispatch barrier, assigning one job per selected expert.
+@export("layer_open")
+pub fn layer_open(mut jobs: [i32], pages: i32) -> i32 {
+    if pages < 1 || pages > 8 || dispatch_open(mut jobs, 8) != 1 { return 0 }
+    let i: i32 = 0
+    while i < 8 {
+        jobs[3 + i.to_u64() * 3] = i % pages
+        i = i + 1
+    }
+    1
+}
+
+// Compact WebAssembly binding for gate F16, up BF16 and down F32.
+@export("layer_expert")
+pub fn layer_expert(gate: [u16], up: [u16], down: [u16], x: [f32], mut out: [f32]) -> i32 {
+    let left = [0.0f32, 0.0f32, 0.0f32]
+    let right = [0.0f32, 0.0f32, 0.0f32]
+    if x.len() != 2 || out.len() != 2 { return 0 }
+    if expert_rows(gate, 1, x, mut left) != 1 { return 0 }
+    if expert_rows(up, 2, x, mut right) != 1 { return 0 }
+    if expert_activate(mut left, right) != 1 { return 0 }
+    expert_rows(down, 0, left, mut out)
+}
+
+// Each job uses six floats: probability, observed flag, candidate x/y,
+// reference x/y. Missing and incorrect vectors fall back as a whole.
+@export("layer_finish")
+pub fn layer_finish(mut jobs: [i32], frames: [f32], mut output: [f32]) -> i32 {
+    if jobs.len() != 99 || jobs[0] != 8 || jobs[1] != 0 { return -1 }
+    if frames.len() != 48 || output.len() != 8 { return -1 }
+    let i: u64 = 0
+    let recovered: i32 = 0
+    while i < 8 {
+        let at = i * 6
+        let offset = (i / 2) * 2
+        let weight = frames[at]
+        if !std.f32.is_finite(weight) || weight < 0.0 || weight > 1.0 { return -1 }
+        if i % 2 == 0 {
+            output[offset] = 0.0
+            output[offset+1] = 0.0
+        }
+        let remote = jobs[5 + i*3] == 1 && frames[at+1] == 1.0
+            && frames[at+2] == frames[at+4] && frames[at+3] == frames[at+5]
+        let src = if remote { at+2 } else { at+4 }
+        if !remote {
+            recovered = recovered + 1
+            jobs[5 + i*3] = 1
+        }
+        output[offset] = output[offset] + frames[src] * weight
+        output[offset+1] = output[offset+1] + frames[src+1] * weight
+        if !std.f32.is_finite(output[offset]) || !std.f32.is_finite(output[offset+1]) { return -1 }
+        i = i + 1
+    }
+    if dispatch_commit(mut jobs) != 1 { return -1 }
+    recovered
+}

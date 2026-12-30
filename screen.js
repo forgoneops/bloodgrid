@@ -3,7 +3,40 @@ import {banks} from './banks.mjs';
 const el=id=>document.getElementById(id);
 const secret=location.hash.slice(1);
 const start=el('start');
-let core, cache;
+let core, cache, model;
+function routing(routes) {
+  const chart=el('routes');
+  chart.textContent='';
+  for(let i=0;i<4;i++) {
+    const pair=routes.filter(r=>r.token===i);
+    const row=document.createElement('div');
+    const label=document.createElement('span');
+    label.textContent='Input '+(i+1);
+    row.appendChild(label);
+    const bar=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    bar.setAttribute('viewBox','0 0 200 30');
+    bar.setAttribute('aria-hidden','true');
+    let x=0;
+    pair.forEach(({id,weight})=>{
+      const rect=document.createElementNS(bar.namespaceURI,'rect');
+      const w=198*weight;
+      for(const [key,value] of Object.entries({x,width:w,height:30,rx:6,fill:['#ff967b','#91dec7','#cdb7fb','#facf82'][id]})) rect.setAttribute(key,value);
+      bar.appendChild(rect);
+      const text=document.createElementNS(bar.namespaceURI,'text');
+      text.setAttribute('x',x+w/2);text.setAttribute('y',19);text.setAttribute('text-anchor','middle');
+      text.textContent='E'+id;
+      bar.appendChild(text);
+      x+=w+2;
+      const desc=document.createElement('span');
+      desc.className='sr';
+      desc.textContent=`Expert ${id}: ${Math.round(100*weight)} percent. `;
+      row.appendChild(desc);
+    });
+    row.appendChild(bar);
+    chart.appendChild(row);
+  }
+  chart.hidden=false;
+}
 for(let lane=0;lane<4;lane++) for(let i=0;i<18;i++) {
   const path=document.createElementNS('http://www.w3.org/2000/svg','path');
   const y=43+lane*56+i*1.14, end=43+(3-lane)*56+i*1.14;
@@ -30,7 +63,8 @@ start.onclick=async()=>{
   el('title').textContent='Joining the group';
   el('tag').textContent='LOCAL SESSION';
   el('hint').textContent='Other devices can join now. Keep this screen visible.';
-  el('status').textContent='Waiting for the station to assign four blocks.';
+  el('routes').hidden=true;
+  el('status').textContent='Waiting for the station to assign work.';
   el('details').hidden=true;
   for(const key of ['devices','blocks','time']) el(key).textContent='—';
   try {
@@ -38,18 +72,25 @@ start.onclick=async()=>{
     if(document.hidden) throw Error('Paused. Keep this screen visible and try again.');
     const t=performance.now();
     if(job.mode==='strict') cache.prepare(job.page);
-    const values=job.blocks.map(row=>cache.evaluate(row[1],row[2]));
+    const values=job.blocks.map(([,a,b])=>model?model.project(a,b):cache.evaluate(a,b));
     const result=await post('/result',{key:job.key,values});
     const paired=result.mode==='paired';
     if((!paired && !result.correct) || result.commits!==1) throw Error('Result did not match the station.');
     el('time').textContent=Math.round(performance.now()-t)+' ms';
     el('devices').textContent=result.participants;
-    el('blocks').textContent=result.remote+' / '+result.result.length;
+    el('blocks').textContent=result.remote+' / '+(result.remote+result.recovered);
     el('title').textContent=paired?'Round complete.':'Results match.';
     el('tag').textContent=paired?'PAIRED':'VERIFIED';
     el('hint').textContent=result.recovered?`The station recovered ${result.recovered} blocks. The group finished together.`:'The station checked every block and accepted one result for this round.';
     if(paired) el('hint').textContent=`${result.remote} pairs agreed. The station recalculated ${result.recovered} blocks. Matching pairs were not independently checked.`;
     el('values').textContent='4 MiB of local coefficients. This page: '+values.join(', ')+'. Mixed output: '+result.output.join(', ')+'.';
+    if(model) {
+      el('tag').textContent='SWIGLU · TOP 2';
+      el('title').textContent=result.recovered?'Round recovered.':'Layer verified.';
+      el('hint').textContent=`Two experts per input. This page ran ${values.length} of 8 projections. The station replaced ${result.recovered}.`;
+      el('values').textContent='Weighted output: '+result.output.map(n=>n.toFixed(5)).join(', ')+'.';
+      routing(result.routes);
+    }
     el('details').hidden=false;
     el('status').textContent='Finished. You can close this page.';
     document.body.dataset.mode='done';
@@ -66,9 +107,17 @@ start.onclick=async()=>{
     const bytes=await (await fetch('/matrix.wasm')).arrayBuffer();
     core=(await WebAssembly.instantiate(bytes,{})).instance.exports;
     core.__wasm_call_ctors();
-    cache=banks(core);
+    if((await post('/mode',{})).moe) {
+      const {layer}=await import('./layer.mjs');
+      const response=await fetch('/demo.safetensors');
+      if(!response.ok) throw Error('Could not load the public example.');
+      model=layer(core,new Uint8Array(await response.arrayBuffer()));
+      el('tag').textContent='SAFETENSORS · DEMO';
+      el('title').textContent='Run one layer.';
+      el('hint').textContent='Four inputs. Four experts. Join nearby devices to share the work, or run it on this page.';
+    } else cache=banks(core);
     if(core.project(0,7,0,256)!==-830) throw Error('This browser failed its calculation check.');
     start.disabled=false;start.textContent='Join this round';
-    el('status').textContent='Uses 4 MiB for experts. Tap together to join.';
+    el('status').textContent=model?'Public test weights only. No local files are shared.':'Uses 4 MiB for experts. Tap together to join.';
   } catch(e) {start.textContent='Not connected';el('status').textContent=e.message}
 })();

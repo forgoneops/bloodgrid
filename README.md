@@ -8,6 +8,20 @@ Run a tiny sparse computation across browser tabs, then close one and see which 
 
 Browser preview at 375 CSS pixels, not an iPhone capture.
 
+## Run the SafeTensors browser demo
+
+```sh
+node matrix.mjs serve --moe
+```
+
+Open the printed private link on one to eight pages and tap **Join this round** within 1.5 seconds of each other. For stock iOS on trusted Wi-Fi, add `--host` with the computer's private address as described below. Keep Safari in the foreground. The station only serves an embedded, generated SafeTensors example in this mode. It does not load user checkpoints or user activations. No upload control is needed. This mode is separate from `--paired`.
+
+<img src="docs/layer.png" width="290" alt="Layer verified: four inputs, each split between two color-coded experts">
+
+Blood selects two of four experts per input. The colored bars show routing probabilities, not CPU utilization. Each page evaluates its assignments in WebAssembly using the example's FP16 gate, BF16 up and FP32 down projections. The station checks all eight vectors locally before combining them, replacing incorrect or missing vectors. `remote` counts accepted projections, `missing` and `mismatches` explain recoveries. `output` contains four two-component vectors in input order. A verified result can include recovered work; check the counters before attributing work to any device.
+
+Run `node verify-layer.mjs` to compare against the independent CLI file-loading path, including a dropout, one incorrect vector and rejection of a late result. Both paths use the same Blood math kernels. The screenshot shows a desktop browser at phone width, not a physical iPhone test. This is one synthetic MoE layer, not a pretrained model or a throughput benchmark.
+
 ## Start here
 
 Use Node.js 22+ on a computer. No npm install. The compiled `matrix.wasm` is included.

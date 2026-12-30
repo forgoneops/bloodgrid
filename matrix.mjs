@@ -41,7 +41,7 @@ async function main() {
   const options={json:{type:'boolean'},...({
     expert:{weights:list,prefix:text,input:text,'top-k':text,pipes:{type:'boolean'},fail:text,'timeout-ms':text},
     run:{donor:list,lost:text,unready:list,'target-mib':text,'block-mib':text,'budget-ms':text},
-    ipc:{fail:text,'timeout-ms':text},serve:{host:text,port:text,paired:{type:'boolean'}}
+    ipc:{fail:text,'timeout-ms':text},serve:{host:text,port:text,moe:{type:'boolean'},paired:{type:'boolean'}}
   }[cmd]||{})}
   const {values:v}=parseArgs({args,options})
   let report
@@ -62,14 +62,14 @@ async function main() {
   } else if (cmd==='run') {
     report=simulate(v.donor??defaults,v.lost,v.unready,number(v['target-mib']??2048),number(v['block-mib']??256),number(v['budget-ms']??100))
   } else if (cmd==='serve') {
-    return (await import('./station.mjs')).serve(v.host??'127.0.0.1',number(v.port??8844,65535),v.paired)
+    return (await import('./station.mjs')).serve(v.host??'127.0.0.1',number(v.port??8844,65535),v.paired,v.moe)
   } else {
     console.log(`CAESAR MATRIX / Blood + WebAssembly
 node matrix.mjs demo
 node matrix.mjs expert --weights SHARD.safetensors [--weights ...] --prefix NAME --input VECTOR.json [--top-k K] [--pipes [--fail A|B|none] [--timeout-ms N]]
 node matrix.mjs run [--donor ID:TOTAL:RESERVE:MS ...] [--lost ID] [--unready ID] [--target-mib N] [--block-mib N] [--budget-ms N]
 node matrix.mjs ipc [--fail A|B|none] [--timeout-ms N]
-node matrix.mjs serve [--host PRIVATE_IPV4] [--port N] [--paired]
+node matrix.mjs serve [--host PRIVATE_IPV4] [--port N] [--paired | --moe]
 Add --json for compact results.`)
     if (cmd && cmd!=='--help') process.exitCode=2
     return

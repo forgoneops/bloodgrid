@@ -9,5 +9,8 @@ small{color:#ff997e}h1{font-size:3rem;font-size:clamp(2.4rem,5vw,4rem);line-heig
 dl{display:flex;justify-content:space-between;border-top:1px solid #39393e;padding-top:1em;margin:1.4em 0;flex-wrap:wrap}dt,footer{letter-spacing:0;color:#b8b8c2}dd{font-variant-numeric:tabular-nums;margin:.3em 0;font-size:1.16rem}
 button{border:none;background:#ff967b;color:#241311;width:100%;font:600 1.06rem -apple-system,BlinkMacSystemFont,sans-serif;min-height:3.55rem;border-radius:1.2rem;cursor:pointer}button:disabled{background:#424247;color:white;cursor:default}button:focus-visible,summary:focus-visible{outline:3px solid white;outline-offset:4px}
 #status{font-size:.875rem;min-height:2.9em}footer{text-align:center;margin-top:1rem}summary{cursor:pointer;min-height:44px;padding:.65rem 0}output{display:block;overflow-wrap:anywhere;line-height:1.5}
+#routes{margin:0 0 1.2rem}#routes>div{display:flex;align-items:center;margin:.32rem 0;font-size:.85rem;color:#d4d4de}
+#routes svg{width:72%;max-height:2.4rem;margin-left:auto}#routes text{font-weight:650;font-size:12px;fill:#18181c}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 @media(max-width:750px){section{display:block;min-height:0}.copy{width:100%;max-width:28rem;margin:auto}.art{width:68%;max-width:18rem;margin:0 auto}h1{font-size:2.55rem}dl{margin:1rem 0}main{max-width:32rem}}
 @media(max-height:700px) and (max-width:750px){.art{width:46%}h1{font-size:2rem}main{padding-top:1rem}}

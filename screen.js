@@ -243,7 +243,7 @@ start.onclick=async()=>{
       el('tag').textContent=mode.sampled?'DENSE · TRUSTED PAGES ONLY':'DENSE · LOCAL';
       el('title').textContent='Complete the prompt.';
       el('hint').style.overflowWrap='anywhere';
-      el('hint').textContent=prefix;
+      el('hint').textContent=prefix || 'Start from the beginning-of-sequence token.';
       const budget=mode.budget
       const memory=budget?` Up to ${Math.ceil(Math.max(...budget.page_bytes)/1024)} KiB per page for weights and workspace.${budget.transfer_upper_bytes>budget.cold_bytes?' Some layers will reload.':''}`:''
       el('status').textContent=`${mode.layers} layers on ${mode.pages} foreground pages.${memory} Start all pages within 30 seconds.${mode.sampled?' Some results are unchecked and may change the output.':''}`;

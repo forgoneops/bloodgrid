@@ -111,7 +111,18 @@ These are simulations, not device probes. All output is JSON. A successful simul
 
 `tokenize` reads the tokenizer alone and reports the vocabulary size, canonical byte table flag, prompt IDs (including BOS), reconstructed text and round-trip equality after removing the single inserted space. A failed parse, unsupported fallback or mismatch exits nonzero. A match does not establish checkpoint compatibility or agreement with another encoder. Compare the IDs with a known reference before inference.
 
-For `llama`, supply trusted, matching local files. The positional arguments are a legacy llama2.c v0 binary, its binary tokenizer, a nonempty UTF-8 prompt (up to 256 bytes), and a limit of 1–128 generated tokens. This command runs locally in Blood. It does not fetch files, fit a readout, invoke a Python runtime, or distribute work to browsers.
+For `llama`, supply trusted, matching local files. The positional arguments are a legacy llama2.c v0 binary, its binary tokenizer, a UTF-8 prompt (up to 256 bytes; empty for BOS only), and a limit of 1–200 generated tokens. This command runs locally in Blood. It does not fetch files, fit a readout, invoke a Python runtime, or distribute work to browsers.
+
+For a BOS-only start, `tokenize` and `llama` accept an empty string. Dense serving requires exactly one of `--bos` or `--public-prompt TEXT`. BOS-only mode omits the dummy space input and strips one leading space from the first generated vocabulary piece, not from later pieces. The model context must still fit the request.
+
+The [upstream greedy test](https://github.com/karpathy/llama2.c/blob/master/test_all.py) pairs [Stories260K and tok512](https://huggingface.co/karpathy/tinyllamas/tree/main/stories260K) with no prompt and 200 steps. With the matching local files, run:
+
+```sh
+./matrix llama stories260K.bin tok512.bin '' 200
+./matrix serve --dense stories260K.bin tok512.bin --bos --steps 200 --pages 2
+```
+
+Compare the decoded JSON `completion` to upstream `expected_stdout` without adding a terminal newline. This is a candidate compatibility check, not a claim that the trained pair has passed. Matrix also stops on EOS, whereas the upstream generation loop breaks on BOS. The local BOS smoke used synthetic weights, 200 native steps and a separate five-step two-page loopback run.
 
 The supported subset uses a seven-int little-endian header, positive vocabulary size (tied classifier), F32 tensors and both legacy rotary tables present. The decoder computes interleaved RoPE with base 10000, RMSNorm, causal multi-head or grouped-query attention with a per-layer KV cache, residuals and dense SwiGLU. The tokenizer uses the legacy score-based merge format, BOS 1, EOS 2, a dummy leading space and byte fallback at ID 3. Use the original matching tokenizer; no Unicode normalization is applied. GGUF, quantized weights, untied classifiers and modern versioned formats are not supported.
 

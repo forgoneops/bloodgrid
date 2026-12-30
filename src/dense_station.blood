@@ -155,7 +155,7 @@ priv fn dense_accept(mut r: DenseRun, values: [f32]) needs { std.sys.Fs } fails 
             }
             r.result.generated.push(r.token)
             if r.token == 1 || r.token == 2 { r.result.stop = "eos" }
-            else { r.result.completion = tiny_text(r.lex,r.result.generated) }
+            else { r.result.completion = tiny_completion(r.lex,r.result.generated,r.ids.len() == 1) }
             if r.result.stop == "eos" || r.result.generated.len() == r.mode.steps {
                 r.result.done = true
                 r.result.commits = 1

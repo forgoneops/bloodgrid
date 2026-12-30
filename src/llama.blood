@@ -91,6 +91,15 @@ priv fn tiny_text(lex: Lex, tokens: [u64]) -> str {
     std.text.from_utf8_lossy(bytes.view_of())
 }
 
+// Only the first vocabulary piece immediately following BOS loses its prefix.
+priv fn tiny_completion(lex: Lex, generated: [u64], from_bos: bool) -> str {
+    let text = tiny_text(lex,generated)
+    if from_bos && generated.len() > 0 && lex.pieces[generated[0]].starts_with(" ") && text.starts_with(" ") {
+        return text[1..text.len()].clone()
+    }
+    text
+}
+
 @derive(std.Json)
 priv struct TokenReport { vocab: u64, byte_table: bool, prompt_ids: Vec<u64>, decoded: str, roundtrip: bool }
 
@@ -99,8 +108,8 @@ priv fn tokenize(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { 
     let lex = tiny_lex(tiny_read(args[1],8388608)?,0)?
     let ids = tiny_encode(lex,args[2])?
     let raw = tiny_text(lex,ids.view_of()[1..ids.len()])
-    require_valid(raw.starts_with(" "))?
-    let decoded = raw[1..raw.len()].clone()
+    require_valid(args[2].is_empty() || raw.starts_with(" "))?
+    let decoded = if args[2].is_empty() { "" } else { raw[1..raw.len()].clone() }
     let roundtrip = decoded == args[2]
     let report = TokenReport { vocab: lex.pieces.len(), byte_table: lex.byte_table, prompt_ids: move ids, decoded: move decoded, roundtrip }
     let json = std.json.encode(report)
@@ -109,9 +118,10 @@ priv fn tokenize(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { 
 }
 
 priv fn tiny_encode(lex: Lex, prompt: str) -> Vec<u64> fails { std.Malformed } {
-    require_valid(prompt.len() > 0 && prompt.len() <= 256)?
+    require_valid(prompt.len() <= 256)?
     let tokens = Vec.new<u64>()
     tokens.push(1)
+    if prompt.is_empty() { return tokens }
     let text = " $prompt"
     let i: u64 = 0
     while i < text.len() {
@@ -272,7 +282,7 @@ priv fn tiny_forward(m: Tiny, mut cache: Vec<Context>, token: u64, predict: bool
 priv fn llama(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.Malformed, std.sys.IoError, std.Overflow } {
     require_valid(args.len() == 5)?
     let steps = std.num.parse_u64(args[4])?
-    require_valid(steps >= 1 && steps <= 128)?
+    require_valid(steps >= 1 && steps <= 200)?
     let model = tiny_model(tiny_read(args[1],134217728)?)?
     let lex = tiny_lex(tiny_read(args[2],8388608)?,model.vocab)?
     let prompt = tiny_encode(lex,args[3])?
@@ -296,7 +306,7 @@ priv fn llama(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std
         generated.push(token)
         if token == 1 || token == 2 { stop = "eos"; break }
     }
-    let completion = tiny_text(lex,generated)
+    let completion = tiny_completion(lex,generated,prompt.len() == 1)
     let report = TinyReport { prompt_ids: move prompt, generated: move generated, completion: move completion, stop, logits: move logits }
     let json = std.json.encode(report)
     std.sys.Stdio.write_out("$json\n")?

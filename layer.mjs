@@ -18,20 +18,31 @@ export async function decodeText(core,post,progress) {
       }
       return reply
     }
+    let resident=-1
     let job=await ready(await post('/join',{}),180)
     for(let position=0;position<128;position++) {
       if(job.position!==position || job.input.length!==64 || ![1,2].includes(job.ids.length))
         throw Error('Unexpected decoder position')
       progress(job)
       new Float32Array(core.memory.buffer,input,64).set(job.input)
-      const values=job.ids.map(id=>{
+      const values=[]
+      for(const id of job.ids) {
         if(!Number.isInteger(id) || id<0 || id>=4) throw Error('Invalid expert')
+        const cold=job.file && id!==resident
+        if(cold) {
+          const bytes=await post('/shard',{key:job.key,position,id})
+          if(!(bytes instanceof Uint8Array) || bytes.length!==weights*2) throw Error('Invalid expert payload')
+          new Uint8Array(core.memory.buffer,slot,bytes.length).set(bytes)
+          new Uint16Array(core.memory.buffer,slot,words)[weights]=id+1
+          resident=id
+        }
         const status=core.text_slot(slot,words,id,input,64,output,64)
-        if(status===1) loads++
+        if(job.file && status!==2) throw Error('Missing checkpoint weights')
+        if(cold || status===1) loads++
         else if(status===2) hits++
         else throw Error('Projection failed')
-        return Array.from(new Float32Array(core.memory.buffer,output,64))
-      })
+        values.push(Array.from(new Float32Array(core.memory.buffer,output,64)))
+      }
       job=await ready(await post('/result',{key:job.key,position,values}),20)
       if(job.done && job.commits===1) return {...job,localSlot:{weightBytes:weights*2,loads,hits}}
     }

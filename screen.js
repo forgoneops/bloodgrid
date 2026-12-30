@@ -163,7 +163,7 @@ start.onclick=async()=>{
       el('tag').textContent='CHARACTER MODEL · TOP 2';
       el('title').textContent='Finish the line.';
       el('hint').textContent=textPages===2?`“${prefix}…” Open this link on two screens. Each computes one expert per character.`:`“${prefix}…” This page computes two experts per character. The station chooses the next character.`;
-      el('status').textContent='A tiny model fitted on six example lines. Keep this page visible.';
+      el('status').textContent=mode.file?'Local checkpoint. Only assigned expert weights are sent.':'A tiny model fitted on six example lines. Keep this page visible.';
       start.textContent='Generate text';
       start.disabled=false;
       return;

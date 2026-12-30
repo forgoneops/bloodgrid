@@ -235,11 +235,13 @@ priv fn generate(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.P
     fails { std.Malformed, std.Overflow, std.sys.IoError } {
     let path = ""
     let prompt = ""
+    let export_file = false
     let pipes = false
     let victim: i32 = -1
     let limit: u64 = 48
     let i: u64 = 1
     while i < args.len() {
+        if args[i] == "--export-checkpoint" { export_file = true; i = i+1; continue }
         if args[i] == "--pipes" { pipes = true; i = i+1; continue }
         require_valid(i+1 < args.len())?
         if args[i] == "--corpus" { path = args[i+1].clone() }
@@ -253,7 +255,8 @@ priv fn generate(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.P
         i = i+2
     }
     require_valid(pipes || victim == -1)?
-    require_valid(prompt.len() >= 1 && prompt.len() <= 128 && limit > 0 && limit <= 129-prompt.len())?
+    require_valid(!export_file || (!pipes && prompt == ""))?
+    require_valid(export_file || prompt.len() >= 1 && prompt.len() <= 128 && limit > 0 && limit <= 129-prompt.len())?
     let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
     let size = std.sys.Fs.size(fd)?
@@ -261,6 +264,7 @@ priv fn generate(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.P
     let corpus = std.text.from_utf8(std.sys.Fs.read_exact_at(fd, 0, size)?)?
     let m = decoder()
     let fitted = fit_head(m, corpus)?
+    if export_file { std.sys.Stdio.write_out(checkpoint_bytes(m, fitted.head))?; return 0 }
     let head = fitted.head
     let samples = fitted.samples
     let errors = fitted.errors

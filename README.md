@@ -121,6 +121,17 @@ The Blood/Wasm client uses one weight slot per page: three 64×64 F32 matrices (
 
 A key and position bind each reply. A duplicate cannot advance the cache. If a page disappears the pending step expires after seven seconds; restart from the prompt, not a partial sentence. `MATRIX_NATIVE=./matrix node verify.mjs` exercises the HTTP client module and served Wasm in Node against the native station, including a wrong coordinate and replay attempts. This does not test the DOM or iOS.
 
+### Save a fitted character model and serve its experts
+
+```sh
+./matrix generate --corpus examples/lines.txt --export-checkpoint > example.safetensors
+./matrix serve --text --pages 2 --public-checkpoint example.safetensors
+```
+
+Use a new output path. Export writes binary SafeTensors to stdout. Only the readout is fitted; the other parameters are frozen. The native station reads all 20 F32 tensors into memory at startup, without fitting or consulting the corpus. This fixed Matrix v1 character model is not a general LLM loader. It expects `matrix.v1.*.weight` tensors of width 64: embedding (95 rows), position (128), q/k/v/o (64 each), router (4), experts.0 through experts.3 with gate/up/down (64 each), and head (96). Selected tensors must be finite and disjoint. Use a trusted, stable file. This is not a general file validator.
+
+This option is loopback-only. Use only non-sensitive examples: each participant can receive the experts assigned to it over time. On a slot miss, the page fetches the assigned 49,152-byte triple for its current ticket and position. A hit skips the request. The browser has transient HTTP buffers in addition to the Wasm slot. The station still checks every projection. Frequent switches can transfer more than the entire file: the example used 18 downloads per page in a two-page loopback run. This mode tests correctness and bounded resident weight storage, not throughput.
+
 ### Native HTTP station
 
 Build the native CLI above. Start in the repository root so the station can preload the browser assets. The station itself runs in Blood. The page uses JavaScript for the DOM and HTTP, and Blood/Wasm for computation.

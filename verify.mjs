@@ -121,7 +121,19 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
       console.log('HTTP decoder',result.completion,result.remote,result.recovered)
     }
   } finally {await station.close()}
-  const duo=await openStation(2,false,false,null,null,null,true)
+  const exported=spawnSync(nativeHTTP,['generate','--corpus','examples/lines.txt','--export-checkpoint'])
+  assert.equal(exported.status,0,exported.stderr.toString())
+  const file=exported.stdout, start=8+Number(file.readBigUInt64LE())
+  const header=JSON.parse(file.subarray(8,start).toString())
+  assert.equal(Object.keys(header).length,20)
+  assert.equal(file.length-start,344832)
+  const fs=await import('node:fs/promises')
+  const dir=await fs.mkdtemp((await import('node:os')).tmpdir()+'/matrix-text-')
+  const checkpoint=dir+'/example.safetensors'
+  try {
+  await fs.writeFile(checkpoint,file)
+  const downloads=[0,0]
+  const duo=await openStation(2,false,false,null,null,null,true,checkpoint)
   try {
     const {decodeText}=await import('./layer.mjs')
     const bytes=await (await fetch(duo.base+'/matrix.wasm')).arrayBuffer()
@@ -130,6 +142,16 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
       const page=(await WebAssembly.instantiate(bytes,{})).instance.exports
       page.__wasm_call_ctors()
       return decodeText(page,async(path,data)=>{
+        if(path==='/shard') {
+          if(!downloads[slot]) assert.equal((await submit(duo,path,{...data,id:(data.id+1)%4})).status,409)
+          const response=await submit(duo,path,data)
+          assert.equal(response.status,200)
+          const payload=Buffer.from(await response.arrayBuffer())
+          const at=start+header[`matrix.v1.experts.${data.id}.gate.weight`].data_offsets[0]
+          assert.deepEqual(payload,file.subarray(at,at+49152))
+          downloads[slot]++
+          return payload
+        }
         if(slot===1 && data.position===12) data.values[0][63]+=1
         const response=await submit(duo,path,data)
         assert.equal(response.status,200)
@@ -143,7 +165,8 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
       const hits=ids[slot].filter((id,i)=>i>0 && id===ids[slot][i-1]).length
       assert.deepEqual(stats,{weightBytes:3*64*64*4,loads:ids[slot].length-hits,hits})
     }
-    console.log('Page slots',left,right)
+    assert.deepEqual(downloads,[left.loads,right.loads])
+    console.log('Checkpoint bytes',file.length,'downloads',downloads)
     for(const field of ['completion','stop','cache_positions','expert_calls']) assert.deepEqual(results[0][field],serial[field])
     for(const list of ids) assert.equal(list.length,serial.cache_positions)
     assert(ids[0].every((id,i)=>id!==ids[1][i]))
@@ -151,6 +174,7 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
     assert.equal(results[0].remote,2*serial.cache_positions-1)
     console.log('Two-page decode',ids.map(x=>x.length),results[0])
   } finally {await duo.close()}
+  } finally {await fs.rm(dir,{recursive:true,force:true})}
   const stalled=nativePipes('stall',1)
   assert.equal(stalled.verdict,'NO-GO')
   assert.equal(stalled.reason,'Deadline exceeded')

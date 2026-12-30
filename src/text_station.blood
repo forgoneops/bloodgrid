@@ -39,14 +39,17 @@ pub fn text_slot(mut words: [u16], id: i32, input: [f32], mut output: [f32]) -> 
 }
 
 priv struct TextRun {
+    file: bool,
     model: Decoder, fit: Fitted, ctx: Context, pending: Vec<Work>, keys: Vec<str>,
     parts: Vec<Vec<f32>>, previous: Vec<str>, report: str,
     deadline: u64, output: Vec<u8>, calls: Vec<u64>, recovered: u64,
 }
 @derive(std.Json)
+priv struct TextFetch { key: str, position: u64, id: u64 }
+@derive(std.Json)
 priv struct TextReply { key: str, position: u64, values: Vec<Vec<f32>> }
 @derive(std.Json)
-priv struct TextJob { key: str, position: u64, input: Vec<f32>, ids: Vec<u64>, completion: str }
+priv struct TextJob { file: bool, key: str, position: u64, input: Vec<f32>, ids: Vec<u64>, completion: str }
 @derive(std.Json)
 priv struct TextResult {
     done: bool, completion: str, stop: str, cache_positions: u64,
@@ -56,7 +59,10 @@ priv struct TextResult {
 priv fn new_text() -> TextRun fails { std.Malformed } {
     let model = decoder()
     let fit = fit_head(model, "The lighthouse watches the bay.\nThe station shares the work.\nThe garden catches the rain.\nA small boat crosses the bay.\nA small bird crosses the garden.\nA small light guides the boat.")?
-    TextRun { model: move model, fit: move fit, ctx: fresh_context(), pending: Vec.new<Work>(),
+    text_state(move model, move fit, false)
+}
+priv fn text_state(move model: Decoder, move fit: Fitted, file: bool) -> TextRun {
+    TextRun { file, model: move model, fit: move fit, ctx: fresh_context(), pending: Vec.new<Work>(),
         keys: Vec.new<str>(), parts: Vec.new<Vec<f32>>(), previous: Vec.new<str>(), report: "",
         deadline: 0, output: Vec.new<u8>(), calls: Vec.filled<u64>(4, 0), recovered: 0 }
 }
@@ -69,7 +75,7 @@ priv fn text_job(run: TextRun, slot: u64) -> str fails { std.Malformed } {
     let ids = Vec.new<u64>()
     ids.push(run.pending[0].ids[slot])
     if run.keys.len() == 1 { ids.push(run.pending[0].ids[1]) }
-    let job = TextJob { key, position: run.ctx.keys.len()-1, input: run.pending[0].input.clone(),
+    let job = TextJob { file: run.file, key, position: run.ctx.keys.len()-1, input: run.pending[0].input.clone(),
         ids: move ids, completion: std.text.from_utf8_slice(run.output)? }
     std.json.encode(job)
 }
@@ -87,7 +93,7 @@ priv fn next_text(mut run: TextRun, token: u64, slot: u64) -> str fails { std.Ma
 priv fn text_api(fd: std.os.Fd, path: str, body: str, pages: i32, mut run: TextRun)
     needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let prompt = "The station"
-    if path == "/mode" { return answer(fd, "{\"text\":true,\"pages\":$pages,\"prompt\":\"$prompt\"}")? }
+    if path == "/mode" { return answer(fd, "{\"text\":true,\"file\":${run.file},\"pages\":$pages,\"prompt\":\"$prompt\"}")? }
     let now = std.perf.now_ns()
     if path == "/join" {
         if now >= run.deadline {
@@ -104,6 +110,21 @@ priv fn text_api(fd: std.os.Fd, path: str, body: str, pages: i32, mut run: TextR
         run.keys.push(nonce()?)
         if run.keys.len() < pages.to_u64() { return answer(fd, text_job(run, slot)?)? }
         return answer(fd, next_text(mut run, char_id(prompt.byte(0))?, slot)?)?
+    }
+    if path == "/shard" && run.file && now < run.deadline && !run.pending.is_empty() {
+        let request = std.json.decode<TextFetch>(body)?
+        let slot: u64 = 0
+        while slot < run.keys.len() && request.key != run.keys[slot] { slot = slot+1 }
+        if slot < run.keys.len() && request.position == run.ctx.keys.len()-1 && run.parts[slot].is_empty() &&
+            (run.pending[0].ids[slot] == request.id || (pages == 1 && run.pending[0].ids[1] == request.id)) {
+            let bytes = std.bytes.Bytes.new()
+            let i = 5+request.id*3
+            while i < 8+request.id*3 {
+                for word in run.model.weights[i] { bytes.push_u16_le(word) }
+                i = i+1
+            }
+            return http_send(fd, "200 OK", "application/octet-stream", bytes.view_of())?
+        }
     }
     if path == "/status" {
         let ticket = std.json.decode<Ticket>(body)?

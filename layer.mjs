@@ -1,6 +1,32 @@
 // Shared browser and station binding. This parser accepts only the fixed
 // public layout, not arbitrary local files. One allocation per model instance.
 export const vectors=[[2,-1],[1,2],[-2,1],[-1,-2]]
+// One foreground page, one live allocation. Tickets authorize a round;
+// they never identify weights. A missing revision forces a cold load.
+export function residentShard(core,fetchBytes) {
+  let current=null, identity=null, epoch=0
+  function clear() {
+    epoch++
+    if(current) current.release()
+    current=null
+    identity=null
+  }
+  async function acquire({blocks,key,revision}) {
+    const ids=[...new Set(blocks.map(b=>b[2]))].sort((a,b)=>a-b)
+    const next=JSON.stringify([revision,ids])
+    if(current && typeof revision==='string' && revision && identity===next)
+      return {model:current,reused:true}
+    clear()
+    const request=epoch
+    const bytes=await fetchBytes(key)
+    if(request!==epoch) throw Error('Page paused. Join again.')
+    current=layer(core,bytes,blocks)
+    identity=next
+    return {model:current,reused:false}
+  }
+  return {acquire,clear}
+}
+
 export function layer(core,bytes,blocks=null) {
   const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength)
   const n=view.getUint32(0,true)

@@ -101,7 +101,7 @@ priv fn api_call(fd: std.os.Fd, path: str, body: str, mut room: Room)
         }
         room.tickets.push(key.clone())
         room.used.push(false)
-        return answer(fd, "{\"page\":$page,\"mode\":\"$mode\",\"key\":\"$key\",\"blocks\":[$blocks]}")?
+        return answer(fd, "{\"page\":$page,\"mode\":\"$mode\",\"key\":\"$key\",\"revision\":\"matrix-demo-v1\",\"blocks\":[$blocks]}")?
     }
     let pending = "{\"pending\":true}"
     if path == "/status" {

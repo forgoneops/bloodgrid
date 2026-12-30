@@ -3,7 +3,12 @@ import {banks} from './banks.mjs';
 const el=id=>document.getElementById(id);
 const secret=location.hash.slice(1);
 const start=el('start');
-let core, cache, model, loadShard;
+let core, cache, model, shards;
+function dropShard() {
+  if(shards) {shards.clear();model=null}
+}
+window.addEventListener('pagehide',dropShard);
+document.addEventListener('visibilitychange',()=>{if(document.hidden) dropShard()});
 function routing(routes) {
   const chart=el('routes');
   chart.textContent='';
@@ -71,10 +76,11 @@ start.onclick=async()=>{
     const job=await post('/join',{});
     if(document.hidden) throw Error('Paused. Keep this screen visible and try again.');
     const t=performance.now();
-    if(loadShard) {
-      el('status').textContent='Loading your assigned experts…';
-      const bytes=await post('/shard',{key:job.key});
-      model=loadShard(core,bytes,job.blocks);
+    let reused=false;
+    if(shards) {
+      el('status').textContent='Preparing your assigned experts…';
+      ({model,reused}=await shards.acquire(job));
+      if(document.hidden) throw Error('Paused. Join again.');
     }
     if(job.mode==='strict') cache.prepare(job.page);
     const values=job.blocks.map(([,a,b])=>model?model.project(a,b):cache.evaluate(a,b));
@@ -96,24 +102,25 @@ start.onclick=async()=>{
     el('hint').textContent=result.recovered?`The station recovered ${result.recovered} blocks. The group finished together.`:'The station checked every block and accepted one result for this round.';
     if(paired) el('hint').textContent=`${result.remote} pairs agreed. The station recalculated ${result.recovered} blocks. Matching pairs were not independently checked.`;
     el('values').textContent='4 MiB of local coefficients. This page: '+values.join(', ')+'. Mixed output: '+result.output.join(', ')+'.';
+    if(shards && !model) throw Error('Page paused. Join again.');
     if(model) {
       el('tag').textContent='SWIGLU · TOP 2';
       el('title').textContent=result.recovered?'Round recovered.':'Layer verified.';
       el('hint').textContent=`Two experts per input. This page ran ${values.length} of 8 projections. The station replaced ${result.recovered}.`;
-      const resident=loadShard?`Resident experts: ${model.ids.map(id=>'E'+id).join(', ')} (${model.weightBytes} B). `:'';
+      const resident=shards?`${reused?'Reused':'Loaded'} experts: ${model.ids.map(id=>'E'+id).join(', ')} (${model.weightBytes} B). `:'';
       el('values').textContent=resident+'Weighted output: '+result.output.map(n=>n.toFixed(5)).join(', ')+'.';
       routing(result.routes);
     }
     el('details').hidden=false;
-    el('status').textContent='Finished. You can close this page.';
+    el('status').textContent=shards?(reused?'Reused local weights. No download needed.':'Experts ready for another round.'):'Finished. You can close this page.';
     document.body.dataset.mode='done';
   } catch(e) {
+    dropShard();
     document.body.dataset.mode='error';
     el('title').textContent='Round interrupted.';
     el('hint').textContent='Check your connection to the station.';
     el('status').textContent=e.message;
   } finally {
-    if(loadShard && model) {model.release();model=null}
     start.disabled=false;start.textContent='Run again';
   }
 };
@@ -125,8 +132,8 @@ start.onclick=async()=>{
     core.__wasm_call_ctors();
     const mode=await post('/mode',{});
     if(mode.moe) {
-      const {layer}=await import('./layer.mjs');
-      if(mode.sharded) loadShard=layer;
+      const {layer,residentShard}=await import('./layer.mjs');
+      if(mode.sharded) shards=residentShard(core,key=>post('/shard',{key}));
       else {
         const response=await fetch('/demo.safetensors');
         if(!response.ok) throw Error('Could not load the public example.');

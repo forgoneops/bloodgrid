@@ -5,7 +5,7 @@ import {mkdtempSync,writeFileSync,rmSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {nativeHTTP,openStation,submit} from './verify-station.mjs'
-import {layer,vectors} from './layer.mjs'
+import {layer,vectors,residentShard} from './layer.mjs'
 import {expert} from './expert.mjs'
 
 import {fixture} from './fixture.mjs'
@@ -37,32 +37,49 @@ try {
     const result=await expert([shard],'demo',input,2)
     reference.push(...result.output)
   }
-  for(const fault of [false,true]) {
+  const experts=bytes.subarray(8+bytes.readUInt32LE(0)+32)
+  let downloads=0
+  const resident=peers.map(core=>residentShard(core,async key=>{
+    const response=await post('/shard',{key})
+    assert.equal(response.status,200)
+    downloads++
+    const payload=Buffer.from(await response.arrayBuffer())
+    const raw=payload.subarray(8+payload.readUInt32LE(0))
+    const header=JSON.parse(payload.subarray(8,8+payload.readUInt32LE(0)).toString())
+    const ids=[...new Set(Object.keys(header).map(k=>Number(k.split('.')[2])))]
+    assert.deepEqual(raw,Buffer.concat(ids.map(id=>experts.subarray(48*id,48*id+48))))
+    return payload
+  }))
+  const previous=[]
+  for(const round of (nativeHTTP?['cold','warm','swap']:['cold','warm'])) {
+    const fault=round==='warm'
+    const before=downloads
     const jobs=await Promise.all(peers.map(async()=> (await post('/join')).json()))
     const replies=[]
     const assigned=[]
-    for(const {key,blocks,page,mode} of jobs) {
+    for(const job of jobs) {
+      const {key,blocks,page,mode}=job
       assert.equal(mode,'moe')
       assert.equal(blocks.length,4)
-      const response=nativeHTTP?await post('/shard',{key}):null
-      const payload=response?Buffer.from(await response.arrayBuffer()):bytes
-      const worker=layer(peers[page],payload,nativeHTTP?blocks:null)
+      const client=round==='swap'?1-page:page
+      const {model:worker,reused}=nativeHTTP?await resident[client].acquire(job):{model:layer(peers[client],bytes)}
       if(nativeHTTP) {
+        assert.equal(reused,round==='warm')
+        if(reused) assert.equal(previous[client],worker)
+        if(round==='swap') assert.throws(()=>previous[client].project(0,0),/released/)
+        previous[client]=worker
         assert.deepEqual(worker.ids,[page,page+2])
         assert.equal(worker.weightBytes,96)
         assigned.push(...worker.ids)
-        const raw=payload.subarray(8+payload.readUInt32LE(0))
-        const experts=bytes.subarray(8+bytes.readUInt32LE(0)+32)
-        assert.deepEqual(raw,Buffer.concat(worker.ids.map(id=>experts.subarray(48*id,48*id+48))))
         assert.throws(()=>worker.project(0,1-page),/not resident/)
       }
       replies.push({key,values:blocks.map(([,token,id])=>worker.project(token,id))})
-      worker.release()
-      assert.throws(()=>worker.project(0,0),/released/)
+      if(!nativeHTTP) worker.release()
     }
     if(nativeHTTP) {
       assert.deepEqual(assigned.sort(),[0,1,2,3])
-      console.log('PASS: disjoint SafeTensors payloads, 96 B each, no router')
+      assert.equal(downloads-before,round==='warm'?0:2)
+      console.log('PASS:',round,'shard downloads',downloads-before)
     }
     if(fault) replies[0].values[1][0]+=1
     const pending=post('/result',replies[0])
@@ -80,6 +97,8 @@ try {
     if(nativeHTTP) assert.equal((await post('/shard',{key:replies[0].key})).status,409)
     console.log('PASS: exact serial parity, remote',result.remote,'recovered',result.recovered,'commits',result.commits)
   }
+  resident.forEach(cache=>cache.clear())
+  for(const worker of previous) assert.throws(()=>worker.project(0,0),/released/)
   if(!nativeHTTP) assert.equal(server.records.length,2)
 } finally {
   await server.close()

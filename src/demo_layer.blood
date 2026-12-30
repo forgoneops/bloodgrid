@@ -6,24 +6,32 @@ namespace matrix
 priv struct Route { token: u64, id: u64, weight: f32 }
 @derive(std.Json)
 priv struct LayerReply { key: str, values: Vec<Vec<f32>> }
-priv struct Demo { routes: Vec<Route>, frames: Vec<f32>, jobs: Vec<i32>, weights: Vec<u8> }
+priv struct Demo { routes: Vec<Route>, frames: Vec<f32>, jobs: Vec<i32> }
+
+// The public fixture is procedural. Recreate one expert on demand, never
+// retain an all-expert tensor array in the station's long-lived room.
+priv fn expert_bytes(id: u64) -> Vec<u8> {
+    let data = std.bytes.Bytes.new()
+    for w in [0x3c00u16,0x3800,0xbc00,0x4000,0,0x3c00,0x4000,0,0x3f80,0xbf80,0xbf00,0x3f80] { data.push_u16_le(w) }
+    let v = id.to_i32().to_f32()
+    for f in [1.0f32+v,2.0,-1.0,-1.0,0.5-v,3.0] { data.push_u32_le(f.to_bits()) }
+    std.bytes.Bytes.into_vec(move data)
+}
+
+priv fn demo_words(data: [u8]) -> Vec<u16> {
+    let words = Vec.new<u16>()
+    let offset: u64 = 0
+    while offset < data.len() {
+        words.push(std.bytes.load_u16_le(data, offset))
+        offset = offset + 2
+    }
+    words
+}
 
 priv fn make_demo() -> Demo fails { std.Malformed } {
     let data = std.bytes.Bytes.new()
     for f in [1.0f32,0.0,0.0,1.0,-1.0,0.0,0.0,-1.0] { data.push_u32_le(f.to_bits()) }
-    let id: u64 = 0
-    while id < 4 {
-        for w in [0x3c00u16,0x3800,0xbc00,0x4000,0,0x3c00,0x4000,0,0x3f80,0xbf80,0xbf00,0x3f80] { data.push_u16_le(w) }
-        let v = id.to_i32().to_f32()
-        for f in [1.0f32+v,2.0,-1.0,-1.0,0.5-v,3.0] { data.push_u32_le(f.to_bits()) }
-        id = id + 1
-    }
-    let w = Vec.new<u16>()
-    let offset: u64 = 0
-    while offset < data.len() {
-        w.push(std.bytes.load_u16_le(data.view_of(), offset))
-        offset = offset + 2
-    }
+    let router = demo_words(data.view_of())
     let inputs = [2.0f32,-1.0,1.0,2.0,-2.0,1.0,-1.0,-2.0]
     let routes = Vec.new<Route>()
     let frames = Vec.filled<f32>(48, 0.0)
@@ -32,14 +40,14 @@ priv fn make_demo() -> Demo fails { std.Malformed } {
         let x = [inputs[2*token], inputs[2*token+1]]
         let scores = [0.0f32,0.0,0.0,0.0]
         let probs = [0.0f32,0.0,0.0,0.0]
-        require_valid(expert_rows(w[0..16], 0, x, mut scores) == 1)?
+        require_valid(expert_rows(router, 0, x, mut scores) == 1)?
         require_valid(router_topk(scores, mut probs, 2) == 1)?
-        id = 0
+        let id: u64 = 0
         while id < 4 {
             if probs[id] > 0.0 {
-                let a = 16+24*id
+                let w = demo_words(expert_bytes(id))
                 let out = [0.0f32,0.0]
-                require_valid(layer_expert(w[a..a+6], w[a+6..a+12], w[a+12..a+24], x, mut out) == 1)?
+                require_valid(layer_expert(w[0..6], w[6..12], w[12..24], x, mut out) == 1)?
                 let k = 6*routes.len()
                 require_valid(k < 48)?
                 frames[k] = probs[id]
@@ -52,7 +60,7 @@ priv fn make_demo() -> Demo fails { std.Malformed } {
         token = token + 1
     }
     require_valid(routes.len() == 8)?
-    Demo { routes: move routes, frames: move frames, jobs: Vec.filled<i32>(99, 0), weights: std.bytes.Bytes.into_vec(move data) }
+    Demo { routes: move routes, frames: move frames, jobs: Vec.filled<i32>(99, 0) }
 }
 
 // Each expert occurs twice. Keep both calls together up to four pages;
@@ -88,8 +96,7 @@ priv fn expert_shard(d: Demo, page: i32) -> Vec<u8> {
         header.push("\"${prefix}.gate_proj.weight\":{\"dtype\":\"F16\",\"shape\":[3,2],\"data_offsets\":[$at,${at+12}]}")
         header.push(",\"${prefix}.up_proj.weight\":{\"dtype\":\"BF16\",\"shape\":[3,2],\"data_offsets\":[${at+12},${at+24}]}")
         header.push(",\"${prefix}.down_proj.weight\":{\"dtype\":\"F32\",\"shape\":[2,3],\"data_offsets\":[${at+24},${at+48}]}")
-        let start = 32 + 48*id
-        data.push_bytes(d.weights[start..start+48])
+        data.push_bytes(expert_bytes(id))
     }
     header.push("}")
     while header.len()%8 != 0 { header.push(" ") }

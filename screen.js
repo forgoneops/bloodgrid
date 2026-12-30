@@ -7,8 +7,25 @@ let core, cache, model, shards;
 function dropShard() {
   if(shards) {shards.clear();model=null}
 }
-window.addEventListener('pagehide',dropShard);
-document.addEventListener('visibilitychange',()=>{if(document.hidden) dropShard()});
+const leave=el('leave');
+let active=null;
+function phase(mode,label) {
+  document.body.dataset.mode=mode;
+  el('linkState').textContent=label;
+}
+function leaveRound(reason) {
+  dropShard();
+  if(!active || active.reason) return;
+  active.reason=reason;
+  if(active.request) active.request.abort();
+}
+leave.onclick=()=>leaveRound('left');
+window.addEventListener('pagehide',()=>leaveRound('hidden'));
+document.addEventListener('visibilitychange',()=>{if(document.hidden) leaveRound('hidden')});
+function checkRound() {
+  if(active && active.reason) throw Error('Participation stopped.');
+}
+
 function routing(routes) {
   const palette=[...new Set(routes.map(r=>r.id))].sort((a,b)=>a-b);
   const chart=el('routes');
@@ -52,15 +69,23 @@ for(let lane=0;lane<4;lane++) for(let i=0;i<18;i++) {
   el('loom').appendChild(path);
 }
 async function post(path,data) {
+  checkRound();
   const ctrl=new AbortController();
+  if(active) active.request=ctrl;
   const timer=setTimeout(()=>ctrl.abort(),7000);
   try {
     const r=await fetch(path,{method:'POST',headers:{Authorization:'Bearer '+secret},
       body:JSON.stringify(data),signal:ctrl.signal});
     if(!r.ok) throw Error(r.status===429?'Another group is running. Try again shortly.':
       r.status===403?'Open the latest private link from the station.':'Session expired. Start another round.');
-    return path==='/shard'?new Uint8Array(await r.arrayBuffer()):await r.json();
-  } finally {clearTimeout(timer)}
+    const payload=path==='/shard'?new Uint8Array(await r.arrayBuffer()):await r.json();
+    checkRound();
+    if(active && path==='/join' && payload.waiting) phase('busy','Waiting');
+    return payload;
+  } finally {
+    clearTimeout(timer);
+    if(active && active.request===ctrl) active.request=null;
+  }
 }
 let textRun, prefix, textPages, denseMode;
 async function generateText() {
@@ -70,7 +95,8 @@ async function generateText() {
   el('devices').textContent=textPages>1?'Joining':'1';
   el('status').textContent=textPages>1?`Start all ${textPages} pages within 30 seconds.`:'Keep this page visible while it computes.';
   const result=await textRun(core,post,job=>{
-    if(document.hidden) throw Error('Paused. Return in seven seconds to restart.');
+    checkRound();
+    if(el('linkState').textContent!=='Computing') phase('busy','Computing');
     el('devices').textContent=textPages;
     el('status').textContent=denseMode?`Computing layer ${job.layer+1} of ${denseMode.layers}`:`Page ${job.owner+1} of ${textPages} · Computing expert ${job.ids.join(' + ')}`;
     el('hint').textContent=prefix+job.completion+'▏';
@@ -105,8 +131,13 @@ async function generateText() {
   document.body.dataset.mode='done';
 }
 start.onclick=async()=>{
+  if(active || document.hidden) return;
+  active={reason:null,request:null};
   start.disabled=true;
-  document.body.dataset.mode='busy';
+  start.hidden=true;
+  leave.hidden=false;
+  leave.focus({preventScroll:true});
+  phase('busy','Joining');
   start.textContent='Working…';
   el('title').textContent='Joining the group';
   el('tag').textContent='LOCAL SESSION';
@@ -118,6 +149,7 @@ start.onclick=async()=>{
   try {
     if(textRun) {await generateText();return}
     const job=await post('/join',{});
+    phase('busy','Computing');
     if(document.hidden) throw Error('Paused. Keep this screen visible and try again.');
     const t=performance.now();
     let reused=false;
@@ -161,12 +193,27 @@ start.onclick=async()=>{
     document.body.dataset.mode='done';
   } catch(e) {
     dropShard();
-    document.body.dataset.mode='error';
-    el('title').textContent='Round interrupted.';
-    el('hint').textContent='Check your connection to the station.';
-    el('status').textContent=e.message;
+    if(active.reason) {
+      phase('left','Inactive');
+      el('tag').textContent='FOREGROUND ONLY';
+      el('title').textContent=active.reason==='hidden'?'Page hidden.':'You left the round.';
+      el('hint').textContent='This page stopped sending work. Other pages may finish without it.';
+      el('status').textContent=textRun?'Allow 7 seconds for an active job to expire, or 30 seconds if still joining.':'Join a new round when the station is ready.';
+    } else {
+      phase('error','Interrupted');
+      el('title').textContent='Round interrupted.';
+      el('hint').textContent='Check your connection to the station.';
+      el('status').textContent=e.message;
+    }
   } finally {
-    start.disabled=false;start.textContent='Run again';
+    if(document.body.dataset.mode==='done') phase('done','Complete');
+    active=null;
+    const restore=document.activeElement===leave;
+    leave.hidden=true;
+    start.hidden=false;
+    start.disabled=false;
+    start.textContent=document.body.dataset.mode==='done'?'Run again':'Try again';
+    if(restore) start.focus({preventScroll:true});
   }
 };
 (async()=>{
@@ -223,5 +270,6 @@ start.onclick=async()=>{
     if(core.project(0,7,0,256)!==-830) throw Error('This browser failed its calculation check.');
     start.disabled=false;start.textContent='Join this round';
     el('status').textContent=mode.fileBacked?'This station shares selected weights from a local file.':mode.moe?'Public test weights only. No local files are shared.':'Uses 4 MiB for experts. Tap together to join.';
-  } catch(e) {start.textContent='Not connected';el('status').textContent=e.message}
+  } catch(e) {phase('error','Offline');start.textContent='Not connected';el('status').textContent=e.message}
+  finally {if(!start.disabled) phase('ready','Ready')}
 })();

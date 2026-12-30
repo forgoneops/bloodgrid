@@ -3,7 +3,7 @@
 <meta name="theme-color" content="#101114"><title>Matrix · Local computation</title>
 <link rel="stylesheet" href="/screen.css">
 <main>
-<header><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" d="M1 28V4h5l10 15L26 4h5v24h-5V13L16 28 6 13v15z"/></svg>CAESAR <strong>MATRIX</strong></header>
+<header><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" d="M1 28V4h5l10 15L26 4h5v24h-5V13L16 28 6 13v15z"/></svg>CAESAR <strong>MATRIX</strong><span id="linkState">Connecting</span></header>
 <section><div class="art"><svg aria-hidden="true" viewBox="0 0 320 258" id="loom"></svg></div>
 <div class="copy"><small id="tag">LOCAL SESSION</small>
 <h1 id="title">Share a little<br>compute.</h1>
@@ -11,8 +11,9 @@
 <dl><div><dt>Pages</dt><dd id="devices">—</dd></div><div><dt>Remote blocks</dt><dd id="blocks">—</dd></div><div><dt>Round trip</dt><dd id="time">—</dd></div></dl>
 <div id="routes" hidden role="group" aria-label="Expert weights by input"></div>
 <button id="start" disabled>Preparing…</button>
+<button id="leave" hidden>Leave this round</button>
 <p id="status" role="status">Loading the Blood module.</p>
 <details hidden id="details"><summary>View calculation</summary><output id="values"></output></details>
 </div></section>
-<footer>Foreground only · Synthetic data · No account</footer>
+<footer>Foreground only · No account</footer>
 </main><script type="module" src="/screen.js"></script></html>

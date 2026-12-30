@@ -14,3 +14,13 @@ button{border:none;background:#ff967b;color:#241311;width:100%;font:600 1.06rem 
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 @media(max-width:750px){section{display:block;min-height:0}.copy{width:100%;max-width:28rem;margin:auto}.art{width:68%;max-width:18rem;margin:0 auto}h1{font-size:2.55rem}dl{margin:1rem 0}main{max-width:32rem}}
 @media(max-height:700px) and (max-width:750px){.art{width:46%}h1{font-size:2rem}main{padding-top:1rem}}
+#linkState{margin-left:auto;display:inline-flex;align-items:center;gap:.45rem;color:#c4c4ca;font-size:.78rem;letter-spacing:0;font-weight:500}
+#linkState:before{content:"";width:.48rem;height:.48rem;border-radius:50%;background:currentColor}
+[data-mode=ready] #linkState,[data-mode=done] #linkState,[data-mode=done] small{color:#91dec7}
+[data-mode=busy] #linkState,[data-mode=error] #linkState{color:#ff997e}
+#leave{color:#ffd2c6;background:#2c1e1c;border:1px solid #ac6555}
+[hidden]{display:none!important}button,summary{touch-action:manipulation}button:active{filter:brightness(.86)}
+.copy{min-width:0}#hint,#status,dd{overflow-wrap:anywhere}dl{gap:.65rem}dl div{min-width:0}
+[data-mode=done] .art{background:radial-gradient(ellipse,#26675344,transparent 68%)}
+@media(max-width:360px){header{letter-spacing:.03em}header svg{margin-right:.45rem}#linkState{font-size:.72rem}dd{font-size:1rem}}
+@media(orientation:landscape) and (max-height:480px){main{max-width:60rem;padding:1rem max(5%,env(safe-area-inset-right)) 1rem max(5%,env(safe-area-inset-left))}section{display:flex;gap:4%}.art{width:32%}.copy{width:64%;max-width:none}h1{font-size:2rem}dl{margin:.75rem 0}p{margin:.5rem 0}footer{margin-top:.25rem}}

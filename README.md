@@ -43,6 +43,10 @@ Open the **full private link** printed in the terminal. Tap **Join this round**.
 
 This path targets foreground Safari with WebAssembly, Fetch and AbortController. It uses no jailbreak, signed native binary, GPU, shared memory or background service. Physical iPhone compatibility is unverified. Older WebKit builds may reject the module. Use the startup check rather than assuming a model is supported. See [WebKit on Wasm](https://webkit.org/blog/7691/webassembly/) and [power use](https://webkit.org/blog/8970/how-web-content-can-affect-power-usage/).
 
+**Leave this round** stops participation on this page. Hiding the tab or leaving the page also requests cancellation. Pending fetches are aborted; a synchronous Wasm calculation must yield before the browser can handle the event. The station may already have accepted work. This is not a global reset: peers can finish or take over, and an abandoned generation may need its seven-second job or thirty-second join window to expire before you retry. Returning to the page never automatically joins a new round.
+
+[Mobile result after leaving and retrying](docs/mobile-result.png) · Native Blood character demo on loopback, Chromium at 375 × 812, not an iPhone benchmark.
+
 **Trust boundary:** This is plain HTTP. The link fragment supplies a temporary bearer value, not encryption. A network observer can read requests and interfere with them. Use only a trusted isolated network, no port forwarding, no sensitive data. Restart to invalidate links. The station serves a fixed asset list and accepts numeric results, not programs. It does not persist sessions. Anyone with the link can join rounds while it runs.
 
 ## Share verification across pages

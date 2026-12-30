@@ -97,6 +97,30 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
     }
     console.log('Decode',mode,report.completion,report.cache_positions,report.expert_calls,report.retries)
   }
+  const station=await openStation(1,false,false,null,null,null,true)
+  try {
+    const asset=await fetch(station.base+'/layer.mjs')
+    assert.equal(await asset.text(),await (await import('node:fs/promises')).readFile('layer.mjs','utf8'))
+    const {decodeText}=await import('./layer.mjs')
+    const page=(await WebAssembly.instantiate(await (await fetch(station.base+'/matrix.wasm')).arrayBuffer(),{})).instance.exports
+    page.__wasm_call_ctors()
+    for(const fault of [false,true]) {
+      let last
+      const result=await decodeText(page,async(path,data)=>{
+        if(fault && data.position===11) data.values[0][63]+=1
+        const res=await submit(station,path,data)
+        assert.equal(res.status,200)
+        if(data.position===0) assert.equal((await submit(station,path,data)).status,409)
+        last=data
+        return res.json()
+      },job=>assert.equal(job.input.length,64))
+      assert.equal((await submit(station,'/result',last)).status,409)
+      for(const field of ['completion','stop','cache_positions','expert_calls']) assert.deepEqual(result[field],serial[field])
+      assert.equal(result.recovered,+fault)
+      assert.equal(result.remote,serial.cache_positions*2-result.recovered)
+      console.log('HTTP decoder',result.completion,result.remote,result.recovered)
+    }
+  } finally {await station.close()}
   const stalled=nativePipes('stall',1)
   assert.equal(stalled.verdict,'NO-GO')
   assert.equal(stalled.reason,'Deadline exceeded')

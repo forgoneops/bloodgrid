@@ -62,6 +62,27 @@ async function post(path,data) {
     return path==='/shard'?new Uint8Array(await r.arrayBuffer()):await r.json();
   } finally {clearTimeout(timer)}
 }
+let textRun, prefix;
+async function generateText() {
+  const t=performance.now();
+  el('title').textContent='Writing together.';
+  el('tag').textContent='CHARACTER MODEL · TOP 2';
+  el('devices').textContent='1';
+  el('status').textContent='Keep this page visible while it computes.';
+  const result=await textRun(core,post,job=>{
+    if(document.hidden) throw Error('Paused. Return in seven seconds to restart.');
+    el('hint').textContent=prefix+job.completion+'▏';
+    el('blocks').textContent=2*job.position;
+  });
+  el('title').textContent='Sentence ready.';
+  el('hint').textContent=prefix+result.completion;
+  el('time').textContent=Math.round(performance.now()-t)+' ms';
+  el('blocks').textContent=result.remote+' / '+(result.remote+result.recovered);
+  el('values').textContent=`${result.cache_positions} positions. Expert calls: ${result.expert_calls.join(', ')}.`;
+  el('details').hidden=false;
+  el('status').textContent=`Station verified every projection and replaced ${result.recovered}.`;
+  document.body.dataset.mode='done';
+}
 start.onclick=async()=>{
   start.disabled=true;
   document.body.dataset.mode='busy';
@@ -74,6 +95,7 @@ start.onclick=async()=>{
   el('details').hidden=true;
   for(const key of ['devices','blocks','time']) el(key).textContent='—';
   try {
+    if(textRun) {await generateText();return}
     const job=await post('/join',{});
     if(document.hidden) throw Error('Paused. Keep this screen visible and try again.');
     const t=performance.now();
@@ -133,6 +155,17 @@ start.onclick=async()=>{
     core=(await WebAssembly.instantiate(bytes,{})).instance.exports;
     core.__wasm_call_ctors();
     const mode=await post('/mode',{});
+    if(mode.text) {
+      textRun=(await import('./layer.mjs')).decodeText;
+      prefix=mode.prompt;
+      el('tag').textContent='CHARACTER MODEL · TOP 2';
+      el('title').textContent='Finish the line.';
+      el('hint').textContent=`“${prefix}…” This page computes two experts per character. The station chooses the next character.`;
+      el('status').textContent='A tiny model fitted on six example lines. Keep this page visible.';
+      start.textContent='Generate text';
+      start.disabled=false;
+      return;
+    }
     if(mode.moe) {
       const {layer,residentShard}=await import('./layer.mjs');
       if(mode.sharded) shards=residentShard(core,key=>post('/shard',{key}));

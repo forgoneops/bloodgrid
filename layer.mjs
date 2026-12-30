@@ -3,6 +3,30 @@
 export const vectors=[[2,-1],[1,2],[-2,1],[-1,-2]]
 // One foreground page, one live allocation. Tickets authorize a round;
 // they never identify weights. A missing revision forces a cold load.
+export async function decodeText(core,post,progress) {
+  const words=98304, size=words*2+512
+  const ptr=core.blood_alloc(size,16)>>>0
+  if(!ptr) throw Error('Cannot reserve decoder memory')
+  const input=ptr+words*2, output=input+256
+  try {
+    if(!core.text_weights(ptr,words)) throw Error('Decoder initialization failed')
+    let job=await post('/join',{})
+    for(let position=0;position<128;position++) {
+      if(job.position!==position || job.input.length!==64 || job.ids.length!==2)
+        throw Error('Unexpected decoder position')
+      progress(job)
+      new Float32Array(core.memory.buffer,input,64).set(job.input)
+      const values=job.ids.map(id=>{
+        if(!core.text_project(ptr,words,id,input,64,output,64)) throw Error('Projection failed')
+        return Array.from(new Float32Array(core.memory.buffer,output,64))
+      })
+      job=await post('/result',{key:job.key,position,values})
+      if(job.done && job.commits===1) return job
+    }
+    throw Error('Decoder context exhausted')
+  } finally {core.blood_free(ptr,size)}
+}
+
 export function residentShard(core,fetchBytes) {
   let current=null, identity=null, epoch=0
   function clear() {

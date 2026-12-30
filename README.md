@@ -105,6 +105,18 @@ The parent fits the readout locally and owns attention, KV state and sampling. D
 
 `--fail A` or `--fail B` deliberately exits that worker after the gate projection at the final prompt position. The survivor retries only the interrupted expert, then executes both experts serially for subsequent positions. The parent never advances the cache twice for the same position. Other I/O errors, invalid frames or a deadline failure abort generation instead of returning partial text. Reads and normal worker exits share a five-second deadline after fitting. Linux procfs is required. `MATRIX_NATIVE=./matrix node verify.mjs` compares both failure cases and the healthy pair against serial decoding and checks child cleanup.
 
+### Generate with one foreground page
+
+```sh
+./matrix serve --text
+```
+
+Open the printed private link and select **Generate text**. The default is loopback. For a future stock Safari trial, bind `--host` to the station's specific LAN IPv4 address on an isolated trusted network, open the full link on the phone and keep Safari visible. No app installation or OS modification is part of this path. HTTP is not encrypted. Never forward the port or share the link. Safari on physical hardware is unverified.
+
+This mode accepts one page, uses an embedded copy of the six example lines and fixes the prompt to `The station`. It does not expose a custom corpus. The station fits the same readout as `generate`, owns attention and KV state, and sends a 64-value activation plus two expert IDs at each position. The page builds four seeded experts once per run in Blood/Wasm, returns both projections and displays the evolving completion. The station recomputes both projections, uses matching results and substitutes its reference for disagreements. `remote` counts matches, not saved work. This proves an execution path, not speedup or extra RAM.
+
+A key and position bind each reply. A duplicate cannot advance the cache. If a page disappears the pending step expires after seven seconds; restart from the prompt, not a partial sentence. `MATRIX_NATIVE=./matrix node verify.mjs` exercises the HTTP client module and served Wasm in Node against the native station, including a wrong coordinate and replay attempts. This does not test the DOM or iOS.
+
 ### Native HTTP station
 
 Build the native CLI above. Start in the repository root so the station can preload the browser assets. The station itself runs in Blood. The page uses JavaScript for the DOM and HTTP, and Blood/Wasm for computation.

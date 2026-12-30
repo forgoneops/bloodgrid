@@ -1,6 +1,7 @@
 // End-to-end parity: local file reader versus two independent browser-style
 // Wasm instances. Only the in-repository public fixture is ever used.
 import assert from 'node:assert/strict'
+import {spawnSync} from 'node:child_process'
 import {mkdtempSync,writeFileSync,rmSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
@@ -13,13 +14,26 @@ const dir=mkdtempSync(join(tmpdir(),'mx-layer-'))
 let server
 try {
   const shard=join(dir,'demo.safetensors'),input=join(dir,'x.json'),reference=[]
-  const bytes=fixture()
   const fromDisk=nativeHTTP && process.argv.includes('--file')
+  const widths=fromDisk?[1,5,17,257]:[3,3,3,3]
+  const bytes=fixture(widths)
+  const offset=8+bytes.readUInt32LE(0)
+  const tensors=JSON.parse(bytes.subarray(8,offset).toString())
   if(fromDisk) {
-    // Change the router scores and every down projection, preserving shape.
-    const offset=8+bytes.readUInt32LE(0)
     bytes.writeFloatLE(1.25,offset)
-    for(let id=0;id<4;id++) bytes.writeFloatLE(7+id,offset+32+48*id+24)
+    for(let id=0;id<4;id++) bytes.writeFloatLE(7+id,offset+tensors[`demo.experts.${id}.down_proj.weight`].data_offsets[0])
+    // Same byte count, incompatible shape: refuse before opening a listener.
+    const invalid=Buffer.from(bytes)
+    const at=invalid.indexOf('[5,2]',invalid.indexOf('demo.experts.1.up_proj.weight'))
+    assert(at>0 && at<offset)
+    invalid.write('[2,5]',at)
+    writeFileSync(shard,invalid)
+    const bad=spawnSync(nativeHTTP,['serve','--moe','--port','0','--public-layer',shard],{timeout:3000})
+    assert.ifError(bad.error)
+    assert.equal(bad.signal,null)
+    assert.notEqual(bad.status,0)
+    assert.equal(bad.stdout.length,0)
+    console.log('PASS: rejected mismatched projection; widths',widths)
   }
   writeFileSync(shard,bytes)
   server=await openStation(2,false,true,fromDisk?shard:null)
@@ -47,7 +61,10 @@ try {
     const result=await expert([shard],'demo',input,2)
     reference.push(...result.output)
   }
-  const experts=bytes.subarray(8+bytes.readUInt32LE(0)+32)
+  const experts=widths.map((w,id)=>{
+    const start=offset+tensors[`demo.experts.${id}.gate_proj.weight`].data_offsets[0]
+    return bytes.subarray(start,start+16*w)
+  })
   let downloads=0
   const resident=peers.map(core=>residentShard(core,async key=>{
     const response=await post('/shard',{key})
@@ -57,7 +74,7 @@ try {
     const raw=payload.subarray(8+payload.readUInt32LE(0))
     const header=JSON.parse(payload.subarray(8,8+payload.readUInt32LE(0)).toString())
     const ids=[...new Set(Object.keys(header).map(k=>Number(k.split('.')[2])))]
-    assert.deepEqual(raw,Buffer.concat(ids.map(id=>experts.subarray(48*id,48*id+48))))
+    assert.deepEqual(raw,Buffer.concat(ids.map(id=>experts[id])))
     return payload
   }))
   const previous=[]
@@ -80,7 +97,7 @@ try {
         if(round==='swap') assert.throws(()=>previous[client].project(0,0),/released/)
         previous[client]=worker
         assert.deepEqual(worker.ids,[page,page+2])
-        assert.equal(worker.weightBytes,96)
+        assert.equal(worker.weightBytes,16*(widths[page]+widths[page+2]))
         assigned.push(...worker.ids)
         assert.throws(()=>worker.project(0,1-page),/not resident/)
       }

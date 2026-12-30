@@ -34,9 +34,9 @@ export function layer(core,bytes,blocks=null) {
   const header=JSON.parse(new TextDecoder().decode(bytes.subarray(8,8+n)))
   const data=bytes.subarray(8+n)
   const ids=blocks?[...new Set(blocks.map(b=>b[2]))].sort((a,b)=>a-b):[0,1,2,3]
-  const prefix=blocks?0:32
+  const layout=[]
   if(!ids.length || ids.some(id=>!Number.isInteger(id)||id<0||id>3) ||
-    data.length!==prefix+48*ids.length || Object.keys(header).length!==3*ids.length+(blocks?0:1))
+    Object.keys(header).length!==3*ids.length+(blocks?0:1))
     throw Error('Unexpected expert set')
   let cursor=0
   function check(name,dtype,rows,cols) {
@@ -47,10 +47,16 @@ export function layer(core,bytes,blocks=null) {
   }
   if(!blocks) check('gate','F32',4,2)
   for(const i of ids) {
-    check(`experts.${i}.gate_proj`,'F16',3,2)
-    check(`experts.${i}.up_proj`,'BF16',3,2)
-    check(`experts.${i}.down_proj`,'F32',2,3)
+    const name=`experts.${i}`
+    const gate=header[`demo.${name}.gate_proj.weight`]
+    const width=gate && Array.isArray(gate.shape) && gate.shape[0]
+    if(!Number.isInteger(width)||width<1||width>65536) throw Error('Invalid expert width')
+    layout.push({offset:cursor,words:2*width})
+    check(`${name}.gate_proj`,'F16',width,2)
+    check(`${name}.up_proj`,'BF16',width,2)
+    check(`${name}.down_proj`,'F32',2,width)
   }
+  if(cursor!==data.length) throw Error('Unexpected tensor payload length')
   const size=data.length+48
   let ptr=core.blood_alloc(size,16)>>>0
   if(!ptr) throw Error('Cannot reserve layer workspace')
@@ -79,8 +85,8 @@ export function layer(core,bytes,blocks=null) {
     if(!Number.isInteger(id)||id<0||id>3) throw Error('Invalid demo expert')
     const slot=ids.indexOf(id)
     if(slot<0) throw Error('Expert not resident')
-    const g=ptr+prefix+48*slot
-    if(!core.layer_expert(g,6,g+12,6,g+24,12,x,2,out,2)) throw Error('Expert failed')
+    const {offset,words}=layout[slot],g=ptr+offset
+    if(!core.layer_expert(g,words,g+2*words,words,g+4*words,2*words,x,2,out,2)) throw Error('Expert failed')
     return Array.from(new Float32Array(core.memory.buffer,out,2))
   }
   function release() {

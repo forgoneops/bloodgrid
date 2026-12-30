@@ -44,9 +44,9 @@ priv fn index_layer(path: str) -> Vec<Tensor> needs { std.sys.Fs }
         let g = lookup(shards, "${prefix}.gate_proj")?
         let u = lookup(shards, "${prefix}.up_proj")?
         let down = lookup(shards, "${prefix}.down_proj")?
-        require_valid(g.rows == 3 && g.cols == 2 && g.format == 1)?
-        require_valid(u.rows == 3 && u.cols == 2 && u.format == 2)?
-        require_valid(down.rows == 2 && down.cols == 3 && down.format == 0)?
+        require_valid(g.rows > 0 && g.rows <= 65536 && g.cols == 2 && g.format == 1)?
+        require_valid(u.rows == g.rows && u.cols == 2 && u.format == 2)?
+        require_valid(down.rows == 2 && down.cols == g.rows && down.format == 0)?
         index.push(move g)
         index.push(move u)
         index.push(move down)
@@ -105,7 +105,8 @@ priv fn make_demo(path: str, pages: i32) -> Demo needs { std.sys.Fs }
             if probs[id] > 0.0 {
                 let w = demo_words(expert_payload(source, id)?)
                 let out = [0.0f32,0.0]
-                require_valid(layer_expert(w[0..6], w[6..12], w[12..24], x, mut out) == 1)?
+                let n = w.len()/4
+                require_valid(layer_expert(w[0..n], w[n..2*n], w[2*n..4*n], x, mut out) == 1)?
                 let k = 6*routes.len()
                 require_valid(k < 48)?
                 frames[k] = probs[id]
@@ -158,9 +159,10 @@ priv fn expert_shard(d: Demo, page: i32) -> Vec<u8> needs { std.sys.Fs } fails {
         if data.len() > 0 { header.push(",") }
         let prefix = "demo.experts.$id"
         let at = data.len()
-        header.push("\"${prefix}.gate_proj.weight\":{\"dtype\":\"F16\",\"shape\":[3,2],\"data_offsets\":[$at,${at+12}]}")
-        header.push(",\"${prefix}.up_proj.weight\":{\"dtype\":\"BF16\",\"shape\":[3,2],\"data_offsets\":[${at+12},${at+24}]}")
-        header.push(",\"${prefix}.down_proj.weight\":{\"dtype\":\"F32\",\"shape\":[2,3],\"data_offsets\":[${at+24},${at+48}]}")
+        let width = if d.source.is_empty() { 3u64 } else { d.source[1+3*id].rows }
+        header.push("\"${prefix}.gate_proj.weight\":{\"dtype\":\"F16\",\"shape\":[$width,2],\"data_offsets\":[$at,${at+4*width}]}")
+        header.push(",\"${prefix}.up_proj.weight\":{\"dtype\":\"BF16\",\"shape\":[$width,2],\"data_offsets\":[${at+4*width},${at+8*width}]}")
+        header.push(",\"${prefix}.down_proj.weight\":{\"dtype\":\"F32\",\"shape\":[2,$width],\"data_offsets\":[${at+8*width},${at+16*width}]}")
         data.push_bytes(expert_payload(d.source, id)?)
     }
     header.push("}")

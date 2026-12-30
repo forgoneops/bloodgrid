@@ -36,6 +36,20 @@ Open the **full private link** printed in the terminal. Tap **Join this round**.
 
 ### Use an iPhone with stock iOS
 
+### Scan a native station invitation
+
+On a trusted private network, substitute the station computer’s LAN IPv4 address below. This example starts the built-in character demo, not a private checkpoint.
+
+```sh
+./matrix serve --text --pages 2 --host 192.168.1.25 --qr
+```
+
+Scan the terminal code with Camera on each phone, open the link in Safari, then start both pages within 30 seconds. Keep both tabs visible. Use a UTF-8 terminal with ANSI colors, half-block glyphs and at least 41 columns. The printed link is the fallback. The default loopback address works only on the station computer; `--qr` does not change binding or lift local-file restrictions.
+
+Blood renders the invitation locally without a QR service. The code **and** first line contain the station access secret. Keep them out of screenshots, recordings and shared logs. Stop and restart the station to invalidate the invitation. HTTP is not encrypted. A local scanner decoded the terminal grid and accessed the loopback mode endpoint; this is not physical iOS validation.
+
+### Node reference station
+
 1. On a private, trusted Wi-Fi network, replace the example address with the computer's own LAN IPv4 address. Run `node matrix.mjs serve --host 192.168.1.25`. This explicitly opens a listener on that interface, not on all interfaces.
 2. Open the full printed link in Safari, including the fragment after `#`. Keep it private. Each page loads the same WebAssembly and checks one known answer locally before enabling the button.
 3. Tap together on up to eight pages within 1.5 seconds. Each receives four projections. Keep Safari visible and the phone unlocked. Locking a phone or switching apps may interrupt work. Missing or incorrect blocks use the station copy after a 3.5 second deadline or when everyone replies. A late ticket cannot change a committed result.

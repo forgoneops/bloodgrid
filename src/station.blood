@@ -227,6 +227,7 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
     let steps: u64 = 0
     let moe = false
     let pages: i32 = 1
+    let qr = false
     let paired: i32 = 0
     let host = "127.0.0.1"
     let port: u64 = 8765
@@ -234,7 +235,8 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
     while i < args.len() {
         let flag = args[i]
         i = i + 1
-        if flag == "--paired" { paired = 1 }
+        if flag == "--qr" { qr = true }
+        else if flag == "--paired" { paired = 1 }
         else if flag == "--trusted-sample" { require_valid(!sampled)?; sampled = true }
         else if flag == "--text" { require_valid(!enabled)?; enabled = true }
         else if flag == "--moe" { moe = true }
@@ -316,7 +318,9 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
     let listener = std.sys.Net.listen(address, std.sys.ListenOptions { backlog: 64 })?
     defer close_socket(move listener)
     let bound = std.sys.Net.local_port(listener)?
-    std.sys.Stdio.write_out("http://$host:$bound/#$secret\n")?
+    let link = "http://$host:$bound/#$secret"
+    std.sys.Stdio.write_out("$link\n")?
+    if qr { std.sys.Stdio.write_out(invite(link)?)? }
     while true {
         let fd = std.sys.Net.accept_nonblocking(listener)?
         defer close_socket(move fd)

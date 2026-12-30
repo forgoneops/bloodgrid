@@ -5,8 +5,8 @@ export const vectors=[[2,-1],[1,2],[-2,1],[-1,-2]]
 // they never identify weights. A missing revision forces a cold load.
 // Reuse the oldest loaded buffer after a handoff. The station owns KV.
 export async function decodeDense(core,post,progress) {
-  const layers=new Map()
-  let last=-1, bytes=0, calls=0, loads=0, capacity=0
+  const slots=[]
+  let last=-1, calls=0, loads=0, capacity=0, workspace=0, scratch=0, size=0, width=0, hidden=0
   try {
     let job=await post('/join',{})
     while(!job.done) {
@@ -20,43 +20,43 @@ export async function decodeDense(core,post,progress) {
          d<1 || d>1024 || h<1 || h>8192 || 12*d*h>16777216) throw Error('Invalid layer assignment')
       last=serial
       progress(job)
-      if(!capacity) capacity=job.slots
-      if(!Number.isInteger(capacity) || capacity<1 || capacity>32 || job.slots!==capacity)
-        throw Error('Invalid layer budget')
-      const matrix=4*d*h,size=3*matrix+8*(d+h)
-      if(!layers.has(layer)) {
+      if(!capacity) {
+        capacity=job.slots
+        if(!Number.isInteger(capacity) || capacity<1 || capacity>32) throw Error('Invalid layer budget')
+        width=d; hidden=h; size=12*d*h
+        scratch=8*(d+h)+4*capacity
+        workspace=core.blood_alloc(scratch,16)>>>0
+        if(!workspace) throw Error('Insufficient memory for workspace')
+        new Int32Array(core.memory.buffer,workspace,capacity).fill(0)
+      }
+      if(job.slots!==capacity || d!==width || h!==hidden) throw Error('Layer budget or shape changed')
+      const decision=core.dense_slot(workspace,capacity,layer)
+      if(!decision) throw Error('Invalid layer slot')
+      const index=Math.abs(decision)-1
+      if(decision<0) {
         const data=await post('/shard',{key,serial})
-        if(data.length!==3*matrix) throw Error('Incomplete layer')
-        let entry
-        if(layers.size===capacity) {
-          const oldest=layers.keys().next().value
-          entry=layers.get(oldest)
-          if(entry.d!==d || entry.h!==h) throw Error('Layer shape changed')
-          layers.delete(oldest)
-        } else {
+        if(data.length!==size) throw Error('Incomplete layer')
+        if(!slots[index]) {
           const ptr=core.blood_alloc(size,16)>>>0
           if(!ptr) throw Error('Insufficient memory for this layer')
-          entry={ptr,size,d,h}
-          bytes+=data.length
+          slots[index]=ptr
         }
-        layers.set(layer,entry)
-        new Uint8Array(core.memory.buffer,entry.ptr,data.length).set(data)
+        new Uint8Array(core.memory.buffer,slots[index],size).set(data)
         loads++
       }
-      const entry=layers.get(layer)
-      if(entry.d!==d || entry.h!==h) throw Error('Layer shape changed')
-      const p=entry.ptr,x=p+3*matrix,y=x+4*d,g=y+4*d,up=g+4*h
+      const x=workspace+4*capacity,y=x+4*d,g=y+4*d,up=g+4*h
       new Float32Array(core.memory.buffer,x,d).set(input)
-      if(!core.expert_rows(p,matrix/2,0,x,d,g,h) || !core.expert_rows(p+matrix,matrix/2,0,x,d,up,h) ||
-         !core.expert_activate(g,h,up,h) || !core.expert_rows(p+2*matrix,matrix/2,0,g,h,y,d))
-        throw Error('Layer calculation failed')
+      if(!core.dense_project(slots[index],size/2,x,d,g,h,up,h,y,d)) throw Error('Layer calculation failed')
       const values=Array.from(new Float32Array(core.memory.buffer,y,d))
       calls++
       job=await post('/result',{key,serial,values})
     }
     if(job.commits!==1) throw Error('Incomplete generation')
-    return {...job,localSlot:{weightBytes:bytes,loads,hits:calls-loads,evictions:loads-layers.size}}
-  } finally {for(const {ptr,size} of layers.values()) core.blood_free(ptr,size)}
+    return {...job,localSlot:{weightBytes:size*slots.length,workspaceBytes:scratch,loads,hits:calls-loads,evictions:loads-slots.length}}
+  } finally {
+    for(const ptr of slots) core.blood_free(ptr,size)
+    if(workspace) core.blood_free(workspace,scratch)
+  }
 }
 
 export async function decodeText(core,post,progress) {

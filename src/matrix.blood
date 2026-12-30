@@ -297,6 +297,39 @@ priv fn round_finish(mut state: [i32], mut scratch: [i32]) -> i32 {
 // A bias-free expert consumes row-major tiles. The host supplies aligned
 // little-endian words; no expansion of an entire matrix is necessary.
 // format: 0 = F32, 1 = F16, 2 = BF16. Reject malformed or nonfinite work.
+// Dense steps traverse layer IDs in ascending order, wrapping at the end.
+// Tags are one-based; zero is empty. A miss reserves a slot for the caller,
+// which must abandon the generation if the following transfer fails.
+@export("dense_slot")
+pub fn export_dense_slot(mut tags: [i32], layer: i32) -> i32 {
+    if tags.len() == 0 || tags.len() > 32 || layer < 0 || layer >= 32 { return 0 }
+    let victim: u64 = 0
+    let farthest: i32 = -1
+    for i in 0..tags.len() {
+        let tag = tags[i]
+        if tag < 0 || tag > 32 { return 0 }
+        if tag == layer+1 { return i.to_i32()+1 }
+        // A 32-position ring preserves relative order for any supported depth.
+        let distance = if tag == 0 { 33 } else { (tag+31-layer)%32 }
+        if distance > farthest { farthest = distance; victim = i }
+    }
+    tags[victim] = layer+1
+    -1-victim.to_i32()
+}
+
+@export("dense_project")
+pub fn export_dense_project(weights: [u16], input: [f32], mut left: [f32], mut right: [f32], mut output: [f32]) -> i32 {
+    let d = input.len()
+    let h = left.len()
+    if d == 0 || d > 1024 || h == 0 || h > 8192 || output.len() != d || right.len() != h { return 0 }
+    let stride = 2*d*h
+    if weights.len() != 3*stride || 6*stride > 16777216 { return 0 }
+    if expert_rows(weights[0..stride],0,input,mut left) != 1 { return 0 }
+    if expert_rows(weights[stride..2*stride],0,input,mut right) != 1 { return 0 }
+    if expert_activate(mut left,right) != 1 { return 0 }
+    expert_rows(weights[2*stride..3*stride],0,left,mut output)
+}
+
 @export("expert_rows")
 pub fn export_expert_rows(raw: [u16], format: i32, input: [f32], mut output: [f32]) -> i32 {
     expert_rows(raw, format, input, mut output)

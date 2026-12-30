@@ -65,7 +65,7 @@ The station uses one reusable 1 MiB scratch bank to regenerate the reference seq
 
 ## Native Blood CLI
 
-`demo`, `run` and single-process `expert` run directly in Blood without Node.js, Python, a browser or a Wasm runtime. Build from the repository root with [Blood](https://github.com/anomalyco/blood) 0.0.26 and a compatible native Clang toolchain:
+`demo`, `run`, Linux `ipc` and single-process `expert` run directly in Blood without Node.js, Python, a browser or a Wasm runtime. Build from the repository root with [Blood](https://github.com/anomalyco/blood) 0.0.26 and a compatible native Clang toolchain:
 
 ```sh
 BLOOD_JOBS=1 blood build matrix.main --opt 1 --offline -o matrix
@@ -82,6 +82,20 @@ BLOOD_JOBS=1 blood build matrix.main --opt 1 --offline -o matrix
 
 These are simulations, not device probes. All output is JSON. A successful simulation exits 0; a valid NO-GO exits 1 and includes the reason. Invalid arguments produce an error, not a capacity verdict. `src/placement.blood` supplies one allocation and failover implementation for native and Wasm targets. Run `MATRIX_NATIVE=./matrix node verify.mjs` to compare complete JSON records and exit codes, including missing replicas and durations beyond 32 bits.
 
+### Native process recovery (Linux)
+
+```sh
+./matrix ipc --fail A --json
+./matrix ipc --fail none
+./matrix ipc --fail stall --timeout-ms 100
+```
+
+This path uses two child instances of the same native executable through `/proc/self/exe`. It requires Linux procfs. No Node process, shell command, network or model file is involved. Both workers complete the first wave. `--fail A` (default) or `--fail B` sends a partial projection and exits with status 73 in wave two. The parent checks the half result and exit status, rejects a stale generation, and retries the whole block on the survivor. `--fail stall` deliberately stops A from replying. Expect exit 1, NO-GO, no vector and zero commits. The default 3000 ms deadline covers both worker launches, requests and normal exits. Abort cleanup is outside that deadline.
+
+The success record includes worker PIDs, checked exit codes, one commit, duplicate rejection events and monotonic wall times. `single_ns` covers the synthetic reference, `recovery_ns` starts after observing the controlled exit and `total_ipc_ns` includes startup and cleanup. These are demonstration timings, not throughput estimates. The Linux `MATRIX_NATIVE` test checks the native result against the Node host per block and checks that every child PID is gone. It also checks the silent worker timeout.
+
+### Native local experts
+
 Use your own trusted, immutable local shards. Example for a normalized top-2 layer:
 
 ```sh
@@ -90,7 +104,7 @@ Use your own trusted, immutable local shards. Example for a normalized top-2 lay
 
 For one expert, omit `--top-k` and supply the specific expert prefix, such as `model.layers.0.mlp.experts.2`. The input file contains a single JSON array of numbers, not text or token IDs. Success prints a JSON object with `verdict` and `output`. Invalid input or I/O errors return nonzero without a partial vector. The native reader checks selected tensor dimensions, offsets, precision, and duplicates across shards. It is not a full file validator. It keeps file headers in memory, reopens shards for the active projections and reads up to 1 MiB per tile plus a decoded word buffer. Do not modify the files during a run.
 
-To compare native and WebAssembly execution using disposable synthetic shards, run `MATRIX_NATIVE=./matrix node verify-expert.mjs`. Node is needed for this cross-check, not for native inference. The test compares the output after rounding the JSON numbers to FP32. The native build has been exercised on Linux x86-64, not on macOS. The server, browser and multi-process commands still use the JavaScript host below.
+To compare native and WebAssembly execution using disposable synthetic shards, run `MATRIX_NATIVE=./matrix node verify-expert.mjs`. Node is needed for this cross-check, not for native inference. The test compares the output after rounding the JSON numbers to FP32. The native build has been exercised on Linux x86-64, not on macOS. The server, browser and multi-process SafeTensors path (`expert --pipes`) still use the JavaScript host below.
 
 ## Local SafeTensors experts
 

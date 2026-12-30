@@ -1,0 +1,206 @@
+namespace matrix
+
+// Linux self-exec. The request fits in one byte: index + 4*(epoch-1) +
+// 8*inject. The response echoes it and a biased little-endian i32 result.
+// A fault sends the first half only, never a committable completion.
+priv fn pipe_input(block: i32) -> i32 {
+    match block { 0 => 7, 1 => 11, 2 => 13, _ => 17 }
+}
+
+priv fn pipe_worker() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut input)? != 0 {
+        if input.len() != 1 { return 64 }
+        let tag = input.view_of()[0]
+        // Test a silent worker without a spin loop or a clock race. The
+        // supervisor must abort us or close stdin when its deadline expires.
+        if tag == 16 {
+            input.clear()
+            let _ = std.sys.Stdio.read_in(mut input)?
+            return 74
+        }
+        if tag > 16 { return 64 }
+        let block = (tag % 4).to_i32()
+        let x = pipe_input(block)
+        let value = project(block, x, 0, 128)
+        if tag < 8 { value = value + project(block, x, 128, 256) }
+        let frame = std.bytes.Bytes.new()
+        frame.push_byte(tag)
+        frame.push_u32_le((value + 65536).to_u32())
+        std.sys.Stdio.write_out(frame.view_of())?
+        if tag >= 8 { return 73 }
+        input.clear()
+    }
+    0
+}
+
+priv fn remaining_ns(deadline: u64) -> u64 fails { std.sys.IoError } {
+    let now = std.perf.now_ns()
+    if deadline <= now { fail std.sys.io(std.sys.IoKind.TimedOut, "ipc") }
+    deadline - now
+}
+
+priv fn send_tag(mut child: std.sys.IoChild, tag: u8) fails { std.sys.IoError } {
+    child.write_all([tag])?
+}
+
+priv fn receive_tag(mut child: std.sys.IoChild, tag: u8, deadline: u64) -> i32
+    fails { std.sys.IoError, std.Malformed } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 5 {
+        let n = child.read_stdout_within(mut bytes, remaining_ns(deadline)?)?
+        require_valid(n != 0)?
+    }
+    require_valid(bytes.len() == 5 && bytes.view_of()[0] == tag)?
+    let biased = std.bytes.load_u32_le(bytes.view_of(), 1)
+    require_valid(biased <= 131072)?
+    biased.to_i32() - 65536
+}
+
+priv fn check_exit(mut child: std.sys.IoChild, code: u8, deadline: u64)
+    fails { std.sys.IoError, std.Malformed } {
+    let status = child.wait_within(remaining_ns(deadline)?)?
+    let .Some(exit) = status else { fail std.sys.io(std.sys.IoKind.TimedOut, "worker") }
+    let want = std.sys.Exit.Code { code }
+    require_valid(exit == want)?
+}
+
+@derive(std.Json, Copy)
+priv struct ProcessResult { pid: u32, code: u8 }
+@derive(std.Json)
+priv struct PipeReport {
+    scope: str, verdict: str, correct: bool, reaped: bool, commits: i32,
+    pids: Vec<u32>, workers: Vec<ProcessResult>, events: Vec<Event>, reference: Vec<i32>, result: Vec<i32>,
+    timeout_ms: u64, single_ns: u64, recovery_ns: u64, total_ipc_ns: u64,
+}
+
+priv fn accept_vector(mut jobs: [i32], mut report: PipeReport, index: i32, worker: i32, epoch: i32, value: i32)
+    fails { std.Malformed } {
+    let block = index.to_u64()
+    require_valid(report.reference[block] == value)?
+    require_valid(dispatch_accept(mut jobs, index, worker, epoch) == 1)?
+    report.result[block] = value
+    report.events.push(Event { block, epoch, sender: worker, status: "accepted" })
+    require_valid(dispatch_accept(mut jobs, index, worker, epoch) == 0)?
+    report.events.push(Event { block, epoch, sender: worker, status: "duplicate" })
+}
+
+priv fn run_pair(mut a: std.sys.IoChild, mut b: std.sys.IoChild, victim: i32, deadline: u64, mut report: PipeReport)
+    needs { std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let pid_a = a.pid()
+    let pid_b = b.pid()
+    require_valid(pid_a > 0 && pid_b > 0 && pid_a != pid_b)?
+    report.pids.push(pid_a)
+    report.pids.push(pid_b)
+    let jobs = Vec.filled<i32>(99, 0)
+    require_valid(dispatch_open(mut jobs, 4) == 1)?
+    let base: i32 = 0
+    while base < 4 {
+        let crash = base == 2 && victim >= 0
+        let left = base.to_u8() + (if crash && victim == 0 { 8u8 } else { 0u8 })
+        let right = base.to_u8() + (if crash && victim == 1 { 9u8 } else { 1u8 })
+        let _ = remaining_ns(deadline)?
+        send_tag(mut a, if victim == 2 && base == 0 { 16 } else { left })?
+        send_tag(mut b, right)?
+        let x = receive_tag(mut a, left, deadline)?
+        let y = receive_tag(mut b, right, deadline)?
+        if left < 8 { accept_vector(mut jobs, mut report, base, 0, 1, x)? }
+        if right < 8 { accept_vector(mut jobs, mut report, base+1, 1, 1, y)? }
+        if crash {
+            let index = base + victim
+            let half = if victim == 0 { x } else { y }
+            require_valid(half == project(index, pipe_input(index), 0, 128))?
+            if victim == 0 { check_exit(mut a, 73, deadline)? } else { check_exit(mut b, 73, deadline)? }
+            let detected = std.perf.now_ns()
+            require_valid(dispatch_lost(mut jobs, victim) == 1)?
+            require_valid(dispatch_accept(mut jobs, index, victim, 1) == 0)?
+            report.events.push(Event { block: index.to_u64(), epoch: 1, sender: victim, status: "stale" })
+            let retry = index.to_u8() + 4
+            let value = if victim == 0 {
+                send_tag(mut b, retry)?
+                receive_tag(mut b, retry, deadline)?
+            } else {
+                send_tag(mut a, retry)?
+                receive_tag(mut a, retry, deadline)?
+            }
+            accept_vector(mut jobs, mut report, index, 1-victim, 2, value)?
+            report.recovery_ns = std.perf.now_ns() - detected
+        }
+        base = base + 2
+    }
+    a.close_stdin()
+    b.close_stdin()
+    if victim != 0 { check_exit(mut a, 0, deadline)? }
+    if victim != 1 { check_exit(mut b, 0, deadline)? }
+    let _ = remaining_ns(deadline)?
+    require_valid(dispatch_commit(mut jobs) == 1)?
+    report.workers.push(ProcessResult { pid: pid_a, code: if victim == 0 { 73 } else { 0 } })
+    report.workers.push(ProcessResult { pid: pid_b, code: if victim == 1 { 73 } else { 0 } })
+    report.commits = 1
+    report.correct = true
+    report.verdict = "GO"
+}
+
+priv fn spawn_pair(victim: i32, deadline: u64, mut report: PipeReport)
+    needs { std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let cmd = std.sys.command("/proc/self/exe")
+    std.sys.arg(mut cmd, "_worker")
+    let a = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    errdefer std.sys.IoChild.abort(move a)
+    let b = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    errdefer std.sys.IoChild.abort(move b)
+    run_pair(mut a, mut b, victim, deadline, mut report)?
+    // wait_within already reaped and verified both children. Consume both
+    // handles before propagating a close error (strict linear ownership).
+    let closed_b = std.sys.IoChild.close_exit(move b) ?? std.sys.Exit.Unknown
+    let closed_a = std.sys.IoChild.close_exit(move a) ?? std.sys.Exit.Unknown
+    if closed_b is .Unknown || closed_a is .Unknown { report.correct = false }
+}
+
+priv fn pipe_cli(args: [str]) -> u8 needs { std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let victim: i32 = 0
+    let timeout: u64 = 3000
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i]
+        i = i + 1
+        if flag != "--json" {
+            require_valid(i < args.len())?
+            if flag == "--timeout-ms" {
+                timeout = std.num.parse_u64(args[i])?
+                require_valid(timeout >= 1 && timeout <= 30000)?
+            } else if flag == "--fail" {
+                victim = match args[i] { "A" => 0, "B" => 1, "none" => -1, "stall" => 2, _ => -2 }
+                require_valid(victim >= -1)?
+            } else { fail std.Malformed { at: i } }
+            i = i + 1
+        }
+    }
+    let reference = Vec.new<i32>()
+    let baseline = std.perf.now_ns()
+    for block in [0i32,1i32,2i32,3i32] { reference.push(project(block, pipe_input(block), 0, 256)) }
+    let single_ns = std.perf.now_ns() - baseline
+    let report = PipeReport { scope: "native-pipes", verdict: "NO-GO", correct: false, reaped: false, commits: 0,
+        pids: Vec.new<u32>(), workers: Vec.new<ProcessResult>(), events: Vec.new<Event>(), reference: move reference,
+        result: Vec.filled<i32>(4, 0), timeout_ms: timeout, single_ns, recovery_ns: 0, total_ipc_ns: 0 }
+    let start = std.perf.now_ns()
+    let reason = try {
+        spawn_pair(victim, start + timeout*1000000, mut report)?
+        ""
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is .TimedOut { "Deadline exceeded" } else { "Worker I/O failed" },
+        std.Malformed { .. } => "Worker protocol mismatch",
+    }
+    if reason == "" && !report.correct { reason = "Worker close failed" }
+    if reason != "" {
+        let pids = std.json.encode(report.pids)
+        std.sys.Stdio.write_out("{\"verdict\":\"NO-GO\",\"reason\":\"$reason\",\"pids\":$pids,\"commits\":0,\"reaped\":true}\n")?
+        return 1
+    }
+    report.total_ipc_ns = std.perf.now_ns() - start
+    report.reaped = true
+    let encoded = std.json.encode(report)
+    std.sys.Stdio.write_out("$encoded\n")?
+    0
+}

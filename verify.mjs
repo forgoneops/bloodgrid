@@ -39,6 +39,20 @@ const l=new Ledger(allocate(),reference())
 assert(!l.receive(0,1,1,-830))
 assert(!l.receive(0,1,0,9))
 assert.throws(()=>l.commit())
+function nativePipes(mode,status) {
+  const args=['ipc','--json','--fail',mode,'--timeout-ms',mode==='stall'?'100':'3000']
+  const native=spawnSync(process.env.MATRIX_NATIVE,args,{encoding:'utf8',timeout:6000})
+  assert.ifError(native.error)
+  assert.equal(native.status,status,native.stderr+' '+native.stdout)
+  const report=JSON.parse(native.stdout)
+  assert(report.reaped && report.pids.length===2 && report.pids[0]!==report.pids[1])
+  for(const pid of report.pids) {
+    assert(Number.isInteger(pid) && pid>0)
+    assert.throws(()=>process.kill(pid,0),err=>err.code==='ESRCH')
+  }
+  console.log('native',mode,report.pids,report.verdict,report.total_ipc_ns??report.reason)
+  return report
+}
 for(const mode of ['none','A','B']) {
   const r=cli(0,'ipc','--fail',mode)
   assert(r.reaped && r.correct && r.commits===1 && r.workers[0].pid!==r.workers[1].pid)
@@ -46,7 +60,25 @@ for(const mode of ['none','A','B']) {
   assert.equal(r.events.filter(e=>e.status==='accepted').length,4)
   assert.equal(r.events.filter(e=>e.status==='duplicate').length,4)
   assert.equal(r.events.filter(e=>e.status==='stale').length,mode==='none'?0:1)
+  if(process.env.MATRIX_NATIVE && process.platform==='linux') {
+    const n=nativePipes(mode,0)
+    assert(n.correct && n.commits===1 && n.total_ipc_ns>0 && n.verdict==='GO')
+    assert.deepEqual(n.workers.map(w=>w.pid),n.pids)
+    assert.deepEqual(n.workers.map(w=>w.code),r.workers.map(w=>w.code))
+    assert.deepEqual(n.result,r.result)
+    assert.deepEqual(n.reference,r.reference)
+    // Separate pipes may become readable in either order. Compare all
+    // fields and the entire order within each block, not unrelated races.
+    const byBlock=(events)=>events.slice().sort((a,b)=>a.block-b.block)
+    assert.deepEqual(byBlock(n.events),byBlock(r.events))
+  }
   console.log(mode,r.workers,r.total_ipc_ns,'ns')
+}
+if(process.env.MATRIX_NATIVE && process.platform==='linux') {
+  const stalled=nativePipes('stall',1)
+  assert.equal(stalled.verdict,'NO-GO')
+  assert.equal(stalled.reason,'Deadline exceeded')
+  assert(stalled.commits===0 && !('result' in stalled))
 }
 const timeout=cli(1,'ipc','--timeout-ms','1')
 assert(timeout.reaped && !timeout.commits)

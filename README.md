@@ -82,6 +82,18 @@ BLOOD_JOBS=1 blood build matrix.main --opt 1 --offline -o matrix
 
 These are simulations, not device probes. All output is JSON. A successful simulation exits 0; a valid NO-GO exits 1 and includes the reason. Invalid arguments produce an error, not a capacity verdict. `src/placement.blood` supplies one allocation and failover implementation for native and Wasm targets. Run `MATRIX_NATIVE=./matrix node verify.mjs` to compare complete JSON records and exit codes, including missing replicas and durations beyond 32 bits.
 
+### Local character generation
+
+```sh
+./matrix generate --corpus examples/lines.txt --prompt 'The station'
+```
+
+This standalone Blood experiment fits a linear next-character classifier in memory on every invocation, then greedily decodes one character at a time. It does not retrieve a line or consult the corpus during decoding. The frozen feature extractor is a single 64-channel decoder block with seeded token and position embeddings, RMS normalization, one causal attention head with a KV cache, residuals, and four SwiGLU experts routed top-2. Only the readout learns. No weights are downloaded or saved. The browser station does not participate.
+
+Use a trusted printable ASCII corpus of up to 1024 bytes, one independent sequence per line, at most 128 characters per line. The prompt must be nonempty. `--steps` defaults to 48 and must fit the 128-position context (`prompt length + steps - 1 <= 128`). Use `--steps 6` to cap the completion at six characters.
+
+`completion` excludes the prompt. `stop` is `eos` for a learned line ending or `limit` for the step cap. `expert_calls` and `cache_positions` count only prompt processing and generation. `fit_errors` counts training positions where the highest-scoring class is not among the observed continuations for that state. It is not a held-out score. For the included corpus, `The station` is a training prefix: completing it demonstrates the inference path, not general language ability. This is not a pretrained checkpoint loader.
+
 ### Native HTTP station
 
 Build the native CLI above. Start in the repository root so the station can preload the browser assets. The station itself runs in Blood. The page uses JavaScript for the DOM and HTTP, and Blood/Wasm for computation.

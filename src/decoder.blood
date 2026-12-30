@@ -1,0 +1,247 @@
+namespace matrix
+
+// A frozen random-feature decoder. Only the next-character readout learns.
+// Printable ASCII plus end-of-line (95). One position per cached KV pair.
+priv struct Context { keys: Vec<Vec<f32>>, values: Vec<Vec<f32>> }
+priv struct Decoder { embeddings: Vec<f32>, positions: Vec<f32>, weights: Vec<Vec<u16>> }
+@derive(std.Json)
+priv struct Generation {
+    scope: str, completion: str, stop: str, samples: u64, fit_errors: u64,
+    cache_positions: u64, expert_calls: Vec<u64>,
+}
+
+priv fn fresh_context() -> Context {
+    Context { keys: Vec.new<Vec<f32>>(), values: Vec.new<Vec<f32>>() }
+}
+
+priv fn features(mut seed: u64, count: u64) -> Vec<f32> {
+    let values = Vec.new<f32>()
+    while values.len() < count {
+        seed = (seed * 48271) % 2147483647
+        values.push((seed % 65536).to_i32().to_f32()/32768.0 - 1.0)
+    }
+    values
+}
+
+priv fn decoder() -> Decoder {
+    let seed: u64 = 1717
+    let embeddings = features(mut seed, 95*64)
+    let positions = features(mut seed, 128*64)
+    let weights = Vec.new<Vec<u16>>()
+    // Q, K, V, O, router, then four sets of gate/up/down projections.
+    while weights.len() < 17 {
+        let count: u64 = if weights.len() == 4 { 4*64 } else { 64*64 }
+        let matrix = Vec.new<u16>()
+        let values = features(mut seed, count)
+        for v in values {
+            let bits = (v*0.1875).to_bits()
+            matrix.push((bits & 65535).to_u16())
+            matrix.push((bits >> 16).to_u16())
+        }
+        weights.push(move matrix)
+    }
+    Decoder { embeddings: move embeddings, positions: move positions, weights: move weights }
+}
+
+priv fn linear(m: Decoder, id: u64, input: [f32]) -> Vec<f32> fails { std.Malformed } {
+    let n: u64 = if id == 4 { 4 } else { 64 }
+    let result = Vec.filled<f32>(n, 0.0)
+    require_valid(expert_rows(m.weights[id], 0, input, mut result) == 1)?
+    result
+}
+
+priv fn rms(x: [f32]) -> Vec<f32> {
+    let sum: f32 = 0.0
+    for v in x { sum = sum + v*v }
+    let scale = 1.0/std.f32.sqrt(sum/64.0+0.00001)
+    let y = Vec.new<f32>()
+    for v in x { y.push(v*scale) }
+    y
+}
+
+priv fn dot(a: [f32], b: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    let i: u64 = 0
+    while i < 64 {
+        sum = sum+a[i]*b[i]
+        i = i+1
+    }
+    sum
+}
+
+priv fn decode_step(m: Decoder, mut ctx: Context, token: u64, mut calls: [u64]) -> Vec<f32> fails { std.Malformed } {
+    let pos = ctx.keys.len()
+    require_valid(pos < 128 && token < 95)?
+    let x = Vec.new<f32>()
+    while x.len() < 64 {
+        let i = x.len()
+        x.push(m.embeddings[token*64+i]+0.6*m.positions[pos*64+i])
+    }
+    let norm = rms(x)
+    let query = linear(m, 0, norm)?
+    ctx.keys.push(linear(m, 1, norm)?)
+    ctx.values.push(linear(m, 2, norm)?)
+    let scores = Vec.new<f32>()
+    let peak: f32 = -1.0e30
+    for key in ctx.keys {
+        let score = dot(query, key)/8.0
+        scores.push(score)
+        if score > peak { peak = score }
+    }
+    let denom: f32 = 0.0
+    for score in scores { denom = denom+std.f32.exp(score-peak) }
+    let attention = Vec.filled<f32>(64, 0.0)
+    let j: u64 = 0
+    while j <= pos {
+        let prob = std.f32.exp(scores[j]-peak)/denom
+        require_valid(expert_add(mut attention, ctx.values[j], prob) == 1)?
+        j = j+1
+    }
+    let projected = linear(m, 3, attention)?
+    require_valid(expert_add(mut x, projected, 1.0) == 1)?
+    let h = rms(x)
+    let logits = linear(m, 4, h)?
+    let probs = [0.0f32,0.0,0.0,0.0]
+    require_valid(router_topk(logits, mut probs, 2) == 1)?
+    let e: u64 = 0
+    while e < 4 {
+        if probs[e] > 0.0 {
+            let gate = linear(m, 5+e*3, h)?
+            let up = linear(m, 6+e*3, h)?
+            require_valid(expert_activate(mut gate, up) == 1)?
+            let down = linear(m, 7+e*3, gate)?
+            require_valid(expert_add(mut x, down, probs[e]) == 1)?
+            calls[e] = calls[e]+1
+        }
+        e = e+1
+    }
+    rms(x)
+}
+
+priv fn best_char(head: [Vec<f32>], h: [f32]) -> u64 {
+    let best: u64 = 0
+    let peak = dot(head[0], h)
+    let i: u64 = 1
+    while i < 96 {
+        let score = dot(head[i], h)
+        if score > peak { peak = score; best = i }
+        i = i+1
+    }
+    best
+}
+
+priv fn char_id(b: u8) -> u64 fails { std.Malformed } {
+    require_valid(b >= 32 && b <= 126)?
+    b.to_u64()-32
+}
+
+priv fn generate(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.Malformed, std.Overflow, std.sys.IoError } {
+    let path = ""
+    let prompt = ""
+    let limit: u64 = 48
+    let i: u64 = 1
+    while i < args.len() {
+        require_valid(i+1 < args.len())?
+        if args[i] == "--corpus" { path = args[i+1].clone() }
+        else if args[i] == "--prompt" { prompt = args[i+1].clone() }
+        else if args[i] == "--steps" { limit = std.num.parse_u64(args[i+1])? }
+        else { fail std.Malformed { at: i } }
+        i = i+2
+    }
+    require_valid(prompt.len() >= 1 && prompt.len() <= 128 && limit > 0 && limit <= 129-prompt.len())?
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    require_valid(size >= 2 && size <= 1024)?
+    let corpus = std.text.from_utf8(std.sys.Fs.read_exact_at(fd, 0, size)?)?
+    let m = decoder()
+    let states = Vec.new<Vec<f32>>()
+    let labels = Vec.new<u64>()
+    let ignored = [0u64,0u64,0u64,0u64]
+    for line in corpus.lines() {
+        require_valid(line.len() <= 128)?
+        let ctx = fresh_context()
+        i = 0
+        while i < line.len() {
+            states.push(decode_step(m, mut ctx, char_id(line.byte(i))?, mut ignored)?)
+            i = i+1
+            labels.push(if i == line.len() { 95 } else { char_id(line.byte(i))? })
+        }
+    }
+    require_valid(!states.is_empty())?
+    let head = Vec.new<Vec<f32>>()
+    while head.len() < 96 { head.push(Vec.filled<f32>(64, 0.0)) }
+    // A prefix can have several valid continuations. Train a margin
+    // against the highest invalid class, not against another valid label.
+    let allowed = Vec.new<Vec<bool>>()
+    i = 0
+    while i < states.len() {
+        let mask = Vec.filled<bool>(96, false)
+        let j: u64 = 0
+        while j < states.len() {
+            if states[j][0] == states[i][0] && states[j] == states[i] { mask[labels[j]] = true }
+            j = j+1
+        }
+        allowed.push(move mask)
+        i = i+1
+    }
+    let epoch: u64 = 0
+    while epoch < 48 {
+        let updates: u64 = 0
+        i = 0
+        while i < states.len() {
+            let actual: u64 = 0
+            let wanted = labels[i]
+            let high: f32 = -1.0e30
+            let good: f32 = -1.0e30
+            let c: u64 = 0
+            while c < 96 {
+                let score = dot(head[c], states[i])
+                if allowed[i][c] {
+                    if score > good { good = score; wanted = c }
+                } else if score > high { high = score; actual = c }
+                c = c+1
+            }
+            if high+1.0 > good {
+                let rate = (high+1.0-good)/128.0
+                let j: u64 = 0
+                while j < 64 {
+                    let delta = rate*states[i][j]
+                    head[wanted][j] = head[wanted][j]+delta
+                    head[actual][j] = head[actual][j]-delta
+                    j = j+1
+                }
+                updates = updates+1
+            }
+            i = i+1
+        }
+        if updates == 0 { break }
+        epoch = epoch+1
+    }
+    let errors: u64 = 0
+    i = 0
+    while i < states.len() {
+        if !allowed[i][best_char(head, states[i])] { errors = errors+1 }
+        i = i+1
+    }
+    let ctx = fresh_context()
+    let calls = Vec.filled<u64>(4, 0)
+    let output = Vec.new<u8>()
+    let stop = "limit"
+    i = 0
+    let token = char_id(prompt.byte(0))?
+    while output.len() < limit {
+        let h = decode_step(m, mut ctx, token, mut calls)?
+        i = i+1
+        if i < prompt.len() { token = char_id(prompt.byte(i))?; continue }
+        token = best_char(head, h)
+        if token == 95 { stop = "eos"; break }
+        output.push((token+32).to_u8())
+    }
+    let report = Generation { scope: "local-character-moe", completion: std.text.from_utf8(output)?, stop,
+        samples: states.len(), fit_errors: errors, cache_positions: ctx.keys.len(), expert_calls: move calls }
+    let encoded = std.json.encode(report)
+    std.sys.Stdio.write_out("$encoded\n")?
+    0
+}

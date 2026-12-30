@@ -81,12 +81,13 @@ async function generateText() {
   el('hint').textContent=prefix+result.completion;
   el('time').textContent=Math.round(performance.now()-t)+' ms';
   if(denseMode) {
-    el('tag').textContent='DENSE · FULL VERIFICATION';
+    const total=result.checks+result.unchecked;
+    el('tag').textContent=result.unchecked?'DENSE · SAMPLED':'DENSE · FULL VERIFICATION';
     el('title').textContent=result.stop==='limit'?'Token limit reached.':'Text ready.';
-    el('blocks').textContent=`${result.checks-result.recovered} / ${result.checks}`;
-    el('values').textContent=`This page: ${result.localSlot.loads} layers, ${result.localSlot.weightBytes} weight bytes, ${result.localSlot.hits} reuses.`;
+    el('blocks').textContent=`${total-result.recovered} / ${total}`;
+    el('values').textContent=`This page: ${result.localSlot.loads} layers, ${result.localSlot.weightBytes} weight bytes, ${result.localSlot.hits} reuses. Station: ${result.resident_bytes} resident weight bytes, ${result.verification_bytes} verification bytes read, ${result.shard_bytes} layer bytes served.`;
     el('details').hidden=false;
-    el('status').textContent=`Station checked ${result.checks} layer results and replaced ${result.recovered}.`;
+    el('status').textContent=`Station checked ${result.checks} of ${total} layer results and replaced ${result.recovered}.`;
     document.body.dataset.mode='done';
     return;
   }
@@ -179,11 +180,11 @@ start.onclick=async()=>{
       textRun=(await import('./layer.mjs')).decodeDense;
       prefix=mode.prompt;
       textPages=mode.pages;
-      el('tag').textContent='DENSE · LOCAL';
+      el('tag').textContent=mode.sampled?'DENSE · TRUSTED PAGES ONLY':'DENSE · LOCAL';
       el('title').textContent='Complete the prompt.';
       el('hint').style.overflowWrap='anywhere';
       el('hint').textContent=prefix;
-      el('status').textContent=`${mode.layers} layers on ${mode.pages} foreground pages. Start all pages within 30 seconds.`;
+      el('status').textContent=`${mode.layers} layers on ${mode.pages} foreground pages. Start all pages within 30 seconds.${mode.sampled?' Some results are unchecked and may change the output.':''}`;
       start.textContent=`Generate up to ${mode.steps} tokens`;
       start.disabled=false;
       return;

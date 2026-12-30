@@ -281,9 +281,9 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
     }
     require_valid(checkpoint == "" || (enabled && host == "127.0.0.1"))?
     if model_path != "" {
-        require_valid(!enabled && !sampled && !moe && paired == 0 && host == "127.0.0.1")?
+        require_valid(!enabled && !moe && paired == 0 && host == "127.0.0.1")?
         require_valid(pages >= 1 && pages <= 8 && prompt != "" && steps > 0 && steps <= 128)?
-        dense.push(dense_open(model_path, tokenizer, prompt, steps, pages.to_u64())?)
+        dense.push(dense_open(model_path, tokenizer, prompt, steps, pages.to_u64(), sampled)?)
     } else {
         require_valid(prompt == "" || (enabled && host == "127.0.0.1"))?
         require_valid(enabled || (!sampled && steps == 0))?

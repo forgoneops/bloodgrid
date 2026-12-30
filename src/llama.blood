@@ -13,7 +13,7 @@ priv fn tiny_read(path: str, cap: u64) -> Vec<u8> needs { std.sys.Fs } fails { s
     require_valid(size >= 4 && size <= cap)?
     std.sys.Fs.read_exact_at(fd, 0, size)?
 }
-priv fn tiny_model(data: [u8]) -> Tiny fails { std.Malformed } {
+priv fn tiny_header(data: [u8], size: u64) -> Tiny fails { std.Malformed } {
     require_valid(data.len() >= 28)?
     let d = std.bytes.load_u32_le(data,0).to_u64()
     let h = std.bytes.load_u32_le(data,4).to_u64()
@@ -27,7 +27,12 @@ priv fn tiny_model(data: [u8]) -> Tiny fails { std.Malformed } {
     require_valid(vocab >= 4 && vocab <= 65536 && context > 0 && context <= 8192)?
     let kv = groups*(d/heads)
     let count = vocab*d+layers*(2*d+2*d*d+2*d*kv+3*d*h)+d+context*(d/heads)
-    require_valid(data.len() == 28+4*count)?
+    require_valid(size == 28+4*count)?
+    Tiny { d,h,layers,heads,kv,vocab,context,w: Vec.new<f32>() }
+}
+priv fn tiny_model(data: [u8]) -> Tiny fails { std.Malformed } {
+    let model = tiny_header(data,data.len())?
+    let count = (data.len()-28)/4
     let w = Vec.filled<f32>(count,0.0)
     let i: u64 = 0
     while i < count {
@@ -35,7 +40,8 @@ priv fn tiny_model(data: [u8]) -> Tiny fails { std.Malformed } {
         require_valid(std.f32.is_finite(w[i]))?
         i = i+1
     }
-    Tiny { d,h,layers,heads,kv,vocab,context,w: move w }
+    model.w = move w
+    model
 }
 priv fn tiny_lex(data: [u8], vocab: u64) -> Lex fails { std.Malformed } {
     let maxlen = std.bytes.load_u32_le(data,0).to_u64()
@@ -204,7 +210,10 @@ priv fn tiny_ffn(m: Tiny, i: u64, input: [f32]) -> Vec<f32> fails { std.Malforme
     tiny_mat(m.w,g+(m.layers+i)*stride,gate,m.d)?
 }
 priv fn tiny_scores(m: Tiny, x: [f32]) -> Vec<f32> fails { std.Malformed } {
-    tiny_mat(m.w,0,tiny_norm(m.w,ffn_base(m)+3*m.layers*m.h*m.d,x),m.vocab)?
+    // The station packs the final norm directly after the attention prefix.
+    let base = ffn_base(m)
+    let norm = if m.w.len() == base+m.d { base } else { base+3*m.layers*m.h*m.d }
+    tiny_mat(m.w,0,tiny_norm(m.w,norm,x),m.vocab)?
 }
 priv fn tiny_forward(m: Tiny, mut cache: Vec<Context>, token: u64, predict: bool) -> Vec<f32> fails { std.Malformed } {
     let x = Vec.new<f32>()

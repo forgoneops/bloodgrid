@@ -139,12 +139,12 @@ start.onclick=async()=>{
         if(!response.ok) throw Error('Could not load the public example.');
         model=layer(core,new Uint8Array(await response.arrayBuffer()));
       }
-      el('tag').textContent='SAFETENSORS · DEMO';
+      el('tag').textContent=mode.fileBacked?'SAFETENSORS · LOCAL FILE':'SAFETENSORS · DEMO';
       el('title').textContent='Run one layer.';
       el('hint').textContent='Four inputs. Four experts. Join nearby devices to share the work, or run it on this page.';
     } else cache=banks(core);
     if(core.project(0,7,0,256)!==-830) throw Error('This browser failed its calculation check.');
     start.disabled=false;start.textContent='Join this round';
-    el('status').textContent=mode.moe?'Public test weights only. No local files are shared.':'Uses 4 MiB for experts. Tap together to join.';
+    el('status').textContent=mode.fileBacked?'This station shares selected weights from a local file.':mode.moe?'Public test weights only. No local files are shared.':'Uses 4 MiB for experts. Tap together to join.';
   } catch(e) {start.textContent='Not connected';el('status').textContent=e.message}
 })();

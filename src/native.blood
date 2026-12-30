@@ -152,7 +152,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, std.Ov
     provide { std.sys.Host } {
         let args = std.os.args()
         if args.len() == 0 || args[0] == "--help" {
-            std.sys.Stdio.write_out("matrix serve [--host IPV4] [--port N] [--pages 1..8] [--paired|--moe]\nmatrix ipc [--fail none|A|B|stall] [--timeout-ms N] [--json]\nmatrix demo [--json]\nmatrix run [--donor ID:TOTAL:RESERVE:MS ...] [--lost ID] [--unready ID] [--target-mib N] [--block-mib N] [--budget-ms N] [--json]\nmatrix expert --weights FILE [--weights FILE ...] --prefix NAME --input INPUT.json [--batch] [--top-k K] [--json]\n")?
+            std.sys.Stdio.write_out("matrix serve [--host IPV4] [--port N] [--pages 1..8] [--paired|--moe [--public-layer FILE]]\nmatrix ipc [--fail none|A|B|stall] [--timeout-ms N] [--json]\nmatrix demo [--json]\nmatrix run [--donor ID:TOTAL:RESERVE:MS ...] [--lost ID] [--unready ID] [--target-mib N] [--block-mib N] [--budget-ms N] [--json]\nmatrix expert --weights FILE [--weights FILE ...] --prefix NAME --input INPUT.json [--batch] [--top-k K] [--json]\n")?
             return 0
         }
         if args[0] == "serve" { return serve(args)? }

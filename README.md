@@ -117,6 +117,21 @@ With two native slots, page 0 gets E0 and E2, page 1 gets E1 and E3. Each gets 9
 
 `MATRIX_NATIVE=./matrix node verify-layer.mjs` compares the served bytes with the original fixture, then checks two independent WebAssembly instances against serial FP32 output, including a dropped page and a wrong vector. The two-page test expects two initial shard downloads, zero for an unchanged assignment and two after swapping the clients. Node is required for this comparison only.
 
+### Disk-backed browser layer (native, loopback only)
+
+To try the file path with the public example, create a sample once from the repository root. `wx` prevents overwriting an existing file. Node is only used to generate the sample.
+
+```sh
+node --input-type=module -e "import {fixture} from './fixture.mjs'; import {writeFileSync} from 'node:fs'; writeFileSync('sample.safetensors',fixture(),{flag:'wx'})"
+./matrix serve --moe --pages 2 --public-layer sample.safetensors
+```
+
+Open the printed link in two local tabs or windows. Only use trusted, immutable files whose selected tensors may be shared with every holder of the link. Do not edit, rename, replace or redirect the file while serving. Restart after any change. `--public-layer` requires `--moe`, `127.0.0.1` and 1 to 4 slots. It does not publish to the LAN. No HTTP request selects a file, prefix or offset.
+
+This path supports the fixed four-input demo ABI only: `demo.gate.weight` F32 `[4,2]`, and `demo.experts.{0..3}.{gate_proj,up_proj,down_proj}.weight` respectively F16 `[3,2]`, BF16 `[3,2]`, F32 `[2,3]`. The header is indexed at startup. Selected tensor ranges must be disjoint, and the router must assign work to every configured slot. If a custom router leaves a slot idle, reduce `--pages`. The station computes reference outputs at startup, then reads assigned projections by offset on each cold shard request. It retains descriptors and results, not the complete tensor payload. Each process gets a new cache revision. The generic local `expert` command supports broader shapes than this browser path.
+
+`MATRIX_NATIVE=./matrix node verify-layer.mjs --file` changes the router and every down projection in a disposable fixture, checks the transferred bytes and compares the distributed results with serial execution. The test uses local Wasm clients, not physical phones.
+
 ### Native process recovery (Linux)
 
 ```sh

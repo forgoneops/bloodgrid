@@ -9,15 +9,27 @@ import {layer,vectors,residentShard} from './layer.mjs'
 import {expert} from './expert.mjs'
 
 import {fixture} from './fixture.mjs'
-const server=await openStation(2,false,true)
 const dir=mkdtempSync(join(tmpdir(),'mx-layer-'))
+let server
 try {
+  const shard=join(dir,'demo.safetensors'),input=join(dir,'x.json'),reference=[]
+  const bytes=fixture()
+  const fromDisk=nativeHTTP && process.argv.includes('--file')
+  if(fromDisk) {
+    // Change the router scores and every down projection, preserving shape.
+    const offset=8+bytes.readUInt32LE(0)
+    bytes.writeFloatLE(1.25,offset)
+    for(let id=0;id<4;id++) bytes.writeFloatLE(7+id,offset+32+48*id+24)
+  }
+  writeFileSync(shard,bytes)
+  server=await openStation(2,false,true,fromDisk?shard:null)
   const {base}=server
   const post=(path,data)=>submit(server,path,data)
   const info=await (await post('/mode')).json()
+  assert.equal(Boolean(info.fileBacked),Boolean(fromDisk))
   assert(info.moe && Boolean(info.sharded)===Boolean(nativeHTTP))
   assert.equal((await fetch(base+'/private.safetensors')).status,nativeHTTP?404:403)
-  const bytes=fixture(), full=await fetch(base+'/demo.safetensors')
+  const full=await fetch(base+'/demo.safetensors')
   if(nativeHTTP) {
     assert.equal(full.status,404)
     assert.equal((await post('/shard',{key:'unknown'})).status,409)
@@ -30,8 +42,6 @@ try {
     c.__wasm_call_ctors()
     return c
   })
-  const shard=join(dir,'demo.safetensors'),input=join(dir,'x.json'),reference=[]
-  writeFileSync(shard,bytes)
   for(const vector of vectors) {
     writeFileSync(input,JSON.stringify(vector))
     const result=await expert([shard],'demo',input,2)
@@ -55,6 +65,7 @@ try {
     const fault=round==='warm'
     const before=downloads
     const jobs=await Promise.all(peers.map(async()=> (await post('/join')).json()))
+    if(fromDisk) assert(jobs.every(job=>/^[0-9a-f]{32}$/.test(job.revision)))
     const replies=[]
     const assigned=[]
     for(const job of jobs) {
@@ -101,7 +112,7 @@ try {
   for(const worker of previous) assert.throws(()=>worker.project(0,0),/released/)
   if(!nativeHTTP) assert.equal(server.records.length,2)
 } finally {
-  await server.close()
+  if(server) await server.close()
   rmSync(dir,{recursive:true,force:true})
   assert(!existsSync(dir))
 }

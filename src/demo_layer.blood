@@ -1,35 +1,23 @@
 namespace matrix
 
-// The network demo has no filesystem input. Build the public SafeTensors
-// payload once and use its same little-endian words for the serial reference.
+// No filesystem input. The router stays local. Only the assigned expert
+// tensors leave the station, packed in a separate SafeTensors file per page.
 @derive(std.Json, Copy)
 priv struct Route { token: u64, id: u64, weight: f32 }
 @derive(std.Json)
 priv struct LayerReply { key: str, values: Vec<Vec<f32>> }
-priv struct Demo { routes: Vec<Route>, frames: Vec<f32>, jobs: Vec<i32>, file: Vec<u8> }
+priv struct Demo { routes: Vec<Route>, frames: Vec<f32>, jobs: Vec<i32>, weights: Vec<u8> }
 
 priv fn make_demo() -> Demo fails { std.Malformed } {
-    let header = "{\"demo.gate.weight\":{\"dtype\":\"F32\",\"shape\":[4,2],\"data_offsets\":[0,32]}"
     let data = std.bytes.Bytes.new()
     for f in [1.0f32,0.0,0.0,1.0,-1.0,0.0,0.0,-1.0] { data.push_u32_le(f.to_bits()) }
     let id: u64 = 0
     while id < 4 {
-        let prefix = "demo.experts.$id"
-        let at = data.len()
-        header.push(",\"${prefix}.gate_proj.weight\":{\"dtype\":\"F16\",\"shape\":[3,2],\"data_offsets\":[$at,${at+12}]}")
-        header.push(",\"${prefix}.up_proj.weight\":{\"dtype\":\"BF16\",\"shape\":[3,2],\"data_offsets\":[${at+12},${at+24}]}")
-        header.push(",\"${prefix}.down_proj.weight\":{\"dtype\":\"F32\",\"shape\":[2,3],\"data_offsets\":[${at+24},${at+48}]}")
         for w in [0x3c00u16,0x3800,0xbc00,0x4000,0,0x3c00,0x4000,0,0x3f80,0xbf80,0xbf00,0x3f80] { data.push_u16_le(w) }
         let v = id.to_i32().to_f32()
         for f in [1.0f32+v,2.0,-1.0,-1.0,0.5-v,3.0] { data.push_u32_le(f.to_bits()) }
         id = id + 1
     }
-    header.push("}")
-    while header.len()%8 != 0 { header.push(" ") }
-    let file = std.bytes.Bytes.new()
-    file.push_u64_le(header.len())
-    file.push_str(header)
-    file.push_bytes(data.view_of())
     let w = Vec.new<u16>()
     let offset: u64 = 0
     while offset < data.len() {
@@ -64,7 +52,52 @@ priv fn make_demo() -> Demo fails { std.Malformed } {
         token = token + 1
     }
     require_valid(routes.len() == 8)?
-    Demo { routes: move routes, frames: move frames, jobs: Vec.filled<i32>(99, 0), file: std.bytes.Bytes.into_vec(move file) }
+    Demo { routes: move routes, frames: move frames, jobs: Vec.filled<i32>(99, 0), weights: std.bytes.Bytes.into_vec(move data) }
+}
+
+// Each expert occurs twice. Keep both calls together up to four pages;
+// beyond four, spread second calls across additional replica slots.
+priv fn place_layer(mut d: Demo, pages: i32) fails { std.Malformed } {
+    require_valid(layer_open(mut d.jobs, pages) == 1)?
+    let seen = [false,false,false,false]
+    let i: u64 = 0
+    while i < 8 {
+        let id = d.routes[i].id
+        let replica = if pages > 4 && seen[id] { 4 } else { 0 }
+        d.jobs[3+3*i] = (id.to_i32()+replica) % pages
+        d.frames[6*i+1] = 0.0
+        seen[id] = true
+        i = i + 1
+    }
+}
+
+priv fn expert_shard(d: Demo, page: i32) -> Vec<u8> {
+    let owned = [false,false,false,false]
+    let i: u64 = 0
+    while i < 8 {
+        if d.jobs[3+3*i] == page { owned[d.routes[i].id] = true }
+        i = i + 1
+    }
+    let header = "{"
+    let data = std.bytes.Bytes.new()
+    for id in [0u64,1u64,2u64,3u64] {
+        if !owned[id] { continue }
+        if data.len() > 0 { header.push(",") }
+        let prefix = "demo.experts.$id"
+        let at = data.len()
+        header.push("\"${prefix}.gate_proj.weight\":{\"dtype\":\"F16\",\"shape\":[3,2],\"data_offsets\":[$at,${at+12}]}")
+        header.push(",\"${prefix}.up_proj.weight\":{\"dtype\":\"BF16\",\"shape\":[3,2],\"data_offsets\":[${at+12},${at+24}]}")
+        header.push(",\"${prefix}.down_proj.weight\":{\"dtype\":\"F32\",\"shape\":[2,3],\"data_offsets\":[${at+24},${at+48}]}")
+        let start = 32 + 48*id
+        data.push_bytes(d.weights[start..start+48])
+    }
+    header.push("}")
+    while header.len()%8 != 0 { header.push(" ") }
+    let file = std.bytes.Bytes.new()
+    file.push_u64_le(header.len())
+    file.push_str(header)
+    file.push_bytes(data.view_of())
+    std.bytes.Bytes.into_vec(move file)
 }
 
 priv fn layer_blocks(d: Demo, page: i32) -> str {

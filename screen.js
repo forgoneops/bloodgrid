@@ -3,7 +3,7 @@ import {banks} from './banks.mjs';
 const el=id=>document.getElementById(id);
 const secret=location.hash.slice(1);
 const start=el('start');
-let core, cache, model;
+let core, cache, model, loadShard;
 function routing(routes) {
   const chart=el('routes');
   chart.textContent='';
@@ -53,7 +53,7 @@ async function post(path,data) {
       body:JSON.stringify(data),signal:ctrl.signal});
     if(!r.ok) throw Error(r.status===429?'Another group is running. Try again shortly.':
       r.status===403?'Open the latest private link from the station.':'Session expired. Start another round.');
-    return await r.json();
+    return path==='/shard'?new Uint8Array(await r.arrayBuffer()):await r.json();
   } finally {clearTimeout(timer)}
 }
 start.onclick=async()=>{
@@ -71,6 +71,11 @@ start.onclick=async()=>{
     const job=await post('/join',{});
     if(document.hidden) throw Error('Paused. Keep this screen visible and try again.');
     const t=performance.now();
+    if(loadShard) {
+      el('status').textContent='Loading your assigned experts…';
+      const bytes=await post('/shard',{key:job.key});
+      model=loadShard(core,bytes,job.blocks);
+    }
     if(job.mode==='strict') cache.prepare(job.page);
     const values=job.blocks.map(([,a,b])=>model?model.project(a,b):cache.evaluate(a,b));
     let result=await post('/result',{key:job.key,values});
@@ -95,7 +100,8 @@ start.onclick=async()=>{
       el('tag').textContent='SWIGLU · TOP 2';
       el('title').textContent=result.recovered?'Round recovered.':'Layer verified.';
       el('hint').textContent=`Two experts per input. This page ran ${values.length} of 8 projections. The station replaced ${result.recovered}.`;
-      el('values').textContent='Weighted output: '+result.output.map(n=>n.toFixed(5)).join(', ')+'.';
+      const resident=loadShard?`Resident experts: ${model.ids.map(id=>'E'+id).join(', ')} (${model.weightBytes} B). `:'';
+      el('values').textContent=resident+'Weighted output: '+result.output.map(n=>n.toFixed(5)).join(', ')+'.';
       routing(result.routes);
     }
     el('details').hidden=false;
@@ -106,7 +112,10 @@ start.onclick=async()=>{
     el('title').textContent='Round interrupted.';
     el('hint').textContent='Check your connection to the station.';
     el('status').textContent=e.message;
-  } finally {start.disabled=false;start.textContent='Run again'}
+  } finally {
+    if(loadShard && model) {model.release();model=null}
+    start.disabled=false;start.textContent='Run again';
+  }
 };
 (async()=>{
   try {
@@ -114,17 +123,21 @@ start.onclick=async()=>{
     const bytes=await (await fetch('/matrix.wasm')).arrayBuffer();
     core=(await WebAssembly.instantiate(bytes,{})).instance.exports;
     core.__wasm_call_ctors();
-    if((await post('/mode',{})).moe) {
+    const mode=await post('/mode',{});
+    if(mode.moe) {
       const {layer}=await import('./layer.mjs');
-      const response=await fetch('/demo.safetensors');
-      if(!response.ok) throw Error('Could not load the public example.');
-      model=layer(core,new Uint8Array(await response.arrayBuffer()));
+      if(mode.sharded) loadShard=layer;
+      else {
+        const response=await fetch('/demo.safetensors');
+        if(!response.ok) throw Error('Could not load the public example.');
+        model=layer(core,new Uint8Array(await response.arrayBuffer()));
+      }
       el('tag').textContent='SAFETENSORS · DEMO';
       el('title').textContent='Run one layer.';
       el('hint').textContent='Four inputs. Four experts. Join nearby devices to share the work, or run it on this page.';
     } else cache=banks(core);
     if(core.project(0,7,0,256)!==-830) throw Error('This browser failed its calculation check.');
     start.disabled=false;start.textContent='Join this round';
-    el('status').textContent=model?'Public test weights only. No local files are shared.':'Uses 4 MiB for experts. Tap together to join.';
+    el('status').textContent=mode.moe?'Public test weights only. No local files are shared.':'Uses 4 MiB for experts. Tap together to join.';
   } catch(e) {start.textContent='Not connected';el('status').textContent=e.message}
 })();

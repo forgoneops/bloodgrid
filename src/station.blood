@@ -61,9 +61,21 @@ priv fn finish_banks(mut room: Room) fails { std.Malformed } {
 
 priv fn api_call(fd: std.os.Fd, path: str, body: str, mut room: Room)
     needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    if path == "/mode" { return answer(fd, "{\"moe\":${room.moe}}")? }
+    if path == "/mode" { return answer(fd, "{\"moe\":${room.moe},\"sharded\":${room.moe}}")? }
     let now = std.perf.now_ns()
     if room.expires != 0 && now >= room.expires { complete_room(mut room)? }
+    if room.moe && path == "/shard" {
+        let ticket = std.json.decode<Ticket>(body)?
+        let page: u64 = 0
+        while page < room.tickets.len() {
+            if room.tickets[page] == ticket.key && !room.used[page] {
+                let bytes = expert_shard(room.demo, page.to_i32())
+                return http_send(fd, "200 OK", "application/octet-stream", bytes)?
+            }
+            page = page + 1
+        }
+        return http_send(fd, "409 Expired", "application/json", "{}")?
+    }
     if path == "/join" {
         if room.tickets.len() >= room.pages.to_u64() { return http_send(fd, "429 Busy", "application/json", "{}")? }
         let key = nonce()?
@@ -71,7 +83,7 @@ priv fn api_call(fd: std.os.Fd, path: str, body: str, mut room: Room)
             room.run = room.run + 1
             room.seed = (now % 65536).to_i32()
             if room.moe {
-                require_valid(layer_open(mut room.demo.jobs, room.pages) == 1)?
+                place_layer(mut room.demo, room.pages)?
             } else { require_valid(round_open(mut room.state, room.pages, room.seed, room.paired) > 0)? }
             room.expires = now + 3500000000
         }
@@ -156,7 +168,6 @@ priv fn request(fd: std.os.Fd, site: Site, mut room: Room)
         let path = first[1]
         if first[0] == "GET" {
             if room.moe && path == "/layer.mjs" { return http_send(fd, "200 OK", "text/javascript", site.layer)? }
-            if room.moe && path == "/demo.safetensors" { return http_send(fd, "200 OK", "application/octet-stream", room.demo.file)? }
             if path == "/" { return http_send(fd, "200 OK", "text/html; charset=utf-8", site.html)? }
             if path == "/screen.css" { return http_send(fd, "200 OK", "text/css", site.css)? }
             if path == "/screen.js" { return http_send(fd, "200 OK", "text/javascript", site.js)? }

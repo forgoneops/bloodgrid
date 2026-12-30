@@ -4,12 +4,13 @@ export const vectors=[[2,-1],[1,2],[-2,1],[-1,-2]]
 // One foreground page, one live allocation. Tickets authorize a round;
 // they never identify weights. A missing revision forces a cold load.
 export async function decodeText(core,post,progress) {
-  const words=98304, size=words*2+512
+  const weights=24576, words=weights+1, size=512+words*2
   const ptr=core.blood_alloc(size,16)>>>0
   if(!ptr) throw Error('Cannot reserve decoder memory')
-  const input=ptr+words*2, output=input+256
+  const input=ptr, output=input+256, slot=ptr+512
+  let loads=0, hits=0
   try {
-    if(!core.text_weights(ptr,words)) throw Error('Decoder initialization failed')
+    new Uint16Array(core.memory.buffer,slot,words)[weights]=0
     async function ready(reply,delay) {
       while(reply.waiting) {
         await new Promise(resolve=>setTimeout(resolve,delay))
@@ -24,11 +25,15 @@ export async function decodeText(core,post,progress) {
       progress(job)
       new Float32Array(core.memory.buffer,input,64).set(job.input)
       const values=job.ids.map(id=>{
-        if(!core.text_project(ptr,words,id,input,64,output,64)) throw Error('Projection failed')
+        if(!Number.isInteger(id) || id<0 || id>=4) throw Error('Invalid expert')
+        const status=core.text_slot(slot,words,id,input,64,output,64)
+        if(status===1) loads++
+        else if(status===2) hits++
+        else throw Error('Projection failed')
         return Array.from(new Float32Array(core.memory.buffer,output,64))
       })
       job=await ready(await post('/result',{key:job.key,position,values}),20)
-      if(job.done && job.commits===1) return job
+      if(job.done && job.commits===1) return {...job,localSlot:{weightBytes:weights*2,loads,hits}}
     }
     throw Error('Decoder context exhausted')
   } finally {core.blood_free(ptr,size)}

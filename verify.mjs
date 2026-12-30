@@ -137,7 +137,13 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
         return response.json()
       },job=>{assert.equal(job.ids.length,1); ids[slot].push(job.ids[0])})
     }))
-    assert.deepEqual(results[0],results[1])
+    const [{localSlot:left,...a},{localSlot:right,...b}]=results
+    assert.deepEqual(a,b)
+    for(const [slot,stats] of [left,right].entries()) {
+      const hits=ids[slot].filter((id,i)=>i>0 && id===ids[slot][i-1]).length
+      assert.deepEqual(stats,{weightBytes:3*64*64*4,loads:ids[slot].length-hits,hits})
+    }
+    console.log('Page slots',left,right)
     for(const field of ['completion','stop','cache_positions','expert_calls']) assert.deepEqual(results[0][field],serial[field])
     for(const list of ids) assert.equal(list.length,serial.cache_positions)
     assert(ids[0].every((id,i)=>id!==ids[1][i]))

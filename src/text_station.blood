@@ -1,29 +1,41 @@
 namespace matrix
 
-// Four independent F32 gate/up/down triples. The page generates these once
-// from the public seed and never receives the readout, KV cache or corpus.
-@export("text_weights")
-pub fn text_weights(mut words: [u16]) -> i32 {
-    if words.len() != 98304 { return 0 }
-    let model = decoder()
-    let index: u64 = 0
-    while index < words.len() {
-        words[index] = model.weights[5+index/8192][index%8192]
-        index = index+1
+// A single F32 gate/up/down triple plus a one-based resident ID.
+// A fresh slot must have a zero tag. Return 1 on load and 2 on reuse.
+@export("text_slot")
+pub fn text_slot(mut words: [u16], id: i32, input: [f32], mut output: [f32]) -> i32 {
+    if words.len() != 24577 || id < 0 || id >= 4 || input.len() != 64 || output.len() != 64 { return 0 }
+    let tag = (id+1).to_u16()
+    let hit = words[24576] == tag
+    if !hit {
+        // Skip embeddings, positions, Q/K/V/O, router and earlier experts.
+        // Jump directly into the public decoder's multiplicative sequence.
+        let skip: u64 = 95*64+128*64+4*64*64+4*64+id.to_u64()*3*64*64
+        let seed: u64 = 1717
+        let factor: u64 = 48271
+        while skip > 0 {
+            if skip%2 == 1 { seed = (seed*factor)%2147483647 }
+            factor = (factor*factor)%2147483647
+            skip = skip/2
+        }
+        let i: u64 = 0
+        while i < 24576 {
+            seed = (seed*48271)%2147483647
+            let v = (seed%65536).to_i32().to_f32()/32768.0-1.0
+            let bits = (v*0.1875).to_bits()
+            words[i] = (bits & 65535).to_u16()
+            words[i+1] = (bits >> 16).to_u16()
+            i = i+2
+        }
+        words[24576] = tag
     }
-    1
-}
-
-@export("text_project")
-pub fn text_project(words: [u16], id: i32, input: [f32], mut output: [f32]) -> i32 {
-    if words.len() != 98304 || id < 0 || id >= 4 || input.len() != 64 || output.len() != 64 { return 0 }
-    let at = id.to_u64()*24576
     let gate = Vec.filled<f32>(64, 0.0)
     let up = Vec.filled<f32>(64, 0.0)
-    if expert_rows(words[at..at+8192], 0, input, mut gate) != 1 { return 0 }
-    if expert_rows(words[at+8192..at+16384], 0, input, mut up) != 1 { return 0 }
+    if expert_rows(words[0..8192], 0, input, mut gate) != 1 { return 0 }
+    if expert_rows(words[8192..16384], 0, input, mut up) != 1 { return 0 }
     if expert_activate(mut gate, up) != 1 { return 0 }
-    expert_rows(words[at+16384..at+24576], 0, gate, mut output)
+    if expert_rows(words[16384..24576], 0, gate, mut output) != 1 { return 0 }
+    if hit { 2 } else { 1 }
 }
 
 priv struct TextRun {

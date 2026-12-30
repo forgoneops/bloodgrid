@@ -61,7 +61,29 @@ function project(t,buf,input,output) {
   }
 }
 
-export function expert(files,prefix,inputPath,k) {
+function evaluate({g,u,d},ptr,x,gate,up,out,fail=false) {
+  project(g,ptr,x,gate)
+  if(fail) process.exit(73)
+  project(u,ptr,x,up)
+  requireThat(core.expert_activate(gate,g.rows,up,u.rows)===1,'Non-finite activation')
+  project(d,ptr,gate,out)
+}
+
+// The parent supplies inherited read-only descriptors, never file paths.
+export function workerProjection({tensors,vector,fail}) {
+  const hidden=vector.length, width=tensors.g.rows
+  const bytes=tileBytes+4*(hidden+2*width)
+  const ptr=core.blood_alloc(bytes,16)>>>0
+  requireThat(ptr,'Cannot allocate worker workspace')
+  try {
+    const x=ptr+tileBytes,gate=x+4*hidden,up=gate+4*width
+    new Float32Array(core.memory.buffer,x,hidden).set(vector)
+    evaluate(tensors,ptr,x,gate,up,x,fail)
+    return Array.from(new Float32Array(core.memory.buffer,x,hidden))
+  } finally {core.blood_free(ptr,bytes)}
+}
+
+export async function expert(files,prefix,inputPath,k,pipes) {
   requireThat(files?.length && files.length<=16 && prefix,'Supply --weights FILE [--weights FILE ...] --prefix NAME --input VECTOR.json')
   const handles=[],index=new Map()
   let ptr=0,bytes=0
@@ -112,19 +134,29 @@ export function expert(files,prefix,inputPath,k) {
       })
       requireThat(selected.length,'No active experts')
     } else selected.push({weight:1})
-    for(const route of selected) {
+    const jobs=selected.map(route=>{
       const {g,u,d}=single??projections(`${prefix}.experts.${route.id}`)
       requireThat(g.cols===hidden,'Expert input width differs from router')
-      project(g,ptr,x,gate)
-      project(u,ptr,x,up)
-      requireThat(core.expert_activate(gate,g.rows,up,u.rows)===1,'Non-finite activation')
-      project(d,ptr,gate,out)
-      requireThat(core.expert_add(acc,hidden,out,hidden,route.weight)===1,'Non-finite weighted output')
       route.formats=[g.dtype,u.dtype,d.dtype]
       route.intermediate=g.rows
+      return {g,u,d}
+    })
+    const report={scope:router?'local-moe':'local-swiglu',hidden,selected,workspace_bytes:bytes}
+    if(pipes) {
+      const {dispatch}=await import('./dispatch.mjs')
+      const execution=await dispatch(jobs,vector,pipes)
+      report.pipes=execution.stats
+      if(!execution.results) return {...report,verdict:'NO-GO',elapsed_ms:performance.now()-start}
+      // Do not change FP32 summation order when workers race or retry.
+      for(const [i,result] of execution.results.entries()) {
+        new Float32Array(core.memory.buffer,out,hidden).set(result)
+        requireThat(core.expert_add(acc,hidden,out,hidden,selected[i].weight)===1,'Non-finite weighted output')
+      }
+    } else for(const [i,job] of jobs.entries()) {
+      evaluate(job,ptr,x,gate,up,out)
+      requireThat(core.expert_add(acc,hidden,out,hidden,selected[i].weight)===1,'Non-finite weighted output')
     }
-    return {scope:router?'local-moe':'local-swiglu',verdict:'GO',hidden,selected,
-      workspace_bytes:bytes,elapsed_ms:performance.now()-start,
+    return {...report,verdict:'GO',elapsed_ms:performance.now()-start,
       output:Array.from(new Float32Array(core.memory.buffer,acc,hidden))}
   } finally {
     if(ptr) core.blood_free(ptr,bytes)

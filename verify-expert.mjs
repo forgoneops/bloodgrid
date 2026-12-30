@@ -27,7 +27,7 @@ function run(status,extra=[]) {
     '--weights',file('b.safetensors'),'--prefix',prefix,'--input',file('x.json'),'--json',...extra],
     {encoding:'utf8',timeout:8000})
   assert.equal(p.status,status,p.stderr)
-  if(status) {assert.equal(p.stdout,''); return p.stderr}
+  if(status===2) {assert.equal(p.stdout,''); return p.stderr}
   return JSON.parse(p.stdout)
 }
 try {
@@ -59,11 +59,38 @@ try {
   const scale=(Math.exp(2)-1)/(Math.exp(2)+1)
   assert(routed.output.every((x,i)=>Math.abs(x-want[i]*scale)<0.000002))
   console.log('Top 2 of 3',routed.selected.map(x=>x.weight),routed.output,'reference',want.map(x=>x*scale))
+  const flags=['--top-k','2','--pipes']
+  for(const mode of ['none','A','B']) {
+    const parallel=run(0,[...flags,'--fail',mode])
+    assert.deepEqual(parallel.output,routed.output)
+    const {workers,attempts,commits,reaped}=parallel.pipes
+    assert(reaped && commits===1 && workers[0].pid!==workers[1].pid)
+    assert.deepEqual(workers.map(w=>w.code),['A','B'].map(w=>mode===w?73:0))
+    assert.equal(attempts.length,mode==='none'?2:3)
+    if(mode!=='none') {
+      const lost=mode==='A'?0:1
+      assert.deepEqual(attempts[2],{index:lost,owner:1-lost,epoch:2})
+    }
+    console.log('SafeTensors pipes',mode,workers,parallel.pipes.elapsed_ms,'ms')
+  }
+  const timeout=run(1,[...flags,'--timeout-ms','1'])
+  assert(timeout.pipes.reaped && !timeout.pipes.commits && !('output' in timeout))
+  assert.equal(timeout.pipes.reason,'Deadline exceeded')
   assert.match(run(2,['--top-k','3']),/Missing/)
   assert.match(run(2,['--top-k','4']),/Invalid expert count/)
+  // Pending routes must also transfer, without replaying the healthy peer.
+  shard('a.safetensors',[router,...projections(0,-1),...projections(1,1)])
+  const three=run(0,['--top-k','3'])
+  const resumed=run(0,['--top-k','3','--pipes','--fail','A'])
+  assert.deepEqual(resumed.output,three.output)
+  assert.deepEqual(resumed.pipes.attempts.map(t=>[t.index,t.owner,t.epoch]),
+    [[0,0,1],[1,1,1],[0,1,2],[2,1,2]])
+  assert(resumed.pipes.reaped && resumed.pipes.commits===1)
   shard('a.safetensors',[gate,up])
   down[3][0]=NaN
   shard('b.safetensors',[down]); assert.match(run(2),/non-finite/)
+  const rejected=run(1,['--pipes'])
+  assert(rejected.pipes.reaped && !rejected.pipes.commits && !('output' in rejected))
   writeFileSync(file('b.safetensors'),Buffer.alloc(8,255))
   assert.match(run(2),/header size/)
   // Matrix larger than one tile, with nonzero values on both sides of the cut.
@@ -73,6 +100,7 @@ try {
   shard('b.safetensors',[['down','F32',[width,width],weights]])
   writeFileSync(file('x.json'),JSON.stringify(Array(width).fill(1)))
   const tiled=run(0)
+  assert.deepEqual(run(0,['--pipes']).output,tiled.output)
   assert(Math.abs(tiled.output[0]-silu(1))<1e-6 && Math.abs(tiled.output.at(-1)-silu(-1))<1e-6)
   assert(tiled.output.slice(1,-1).every(v=>v===0))
   console.log('PASS: tile boundary, invalid header, nonfinite, input length, duplicate projection')

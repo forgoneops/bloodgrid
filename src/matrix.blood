@@ -322,3 +322,64 @@ pub fn expert_add(mut acc: [f32], vector: [f32], weight: f32) -> i32 {
     }
     1
 }
+
+// One local top-k invocation: count, committed, failed worker (-1 initially),
+// then (owner, generation, accepted) for each nonzero route in router order.
+@export("dispatch_open")
+pub fn dispatch_open(mut jobs: [i32], count: i32) -> i32 {
+    if jobs.len() != 99 || count < 1 || count > 32 { return 0 }
+    jobs[0] = count
+    jobs[1] = 0
+    jobs[2] = -1
+    let i: i32 = 0
+    let row: u64 = 3
+    while i < count {
+        jobs[row] = i % 2
+        jobs[row+1] = 1
+        jobs[row+2] = 0
+        row = row + 3
+        i = i + 1
+    }
+    1
+}
+
+@export("dispatch_lost")
+pub fn dispatch_lost(mut jobs: [i32], worker: i32) -> i32 {
+    if jobs.len() != 99 || jobs[1] != 0 || jobs[2] != -1 || worker < 0 || worker > 1 { return 0 }
+    if jobs[0] < 1 || jobs[0] > 32 { return 0 }
+    jobs[2] = worker
+    let i: i32 = 0
+    let row: u64 = 3
+    while i < jobs[0] {
+        if jobs[row] == worker && jobs[row+2] == 0 {
+            jobs[row] = 1 - worker
+            jobs[row+1] = 2
+        }
+        row = row + 3
+        i = i + 1
+    }
+    1
+}
+
+@export("dispatch_accept")
+pub fn dispatch_accept(mut jobs: [i32], index: i32, worker: i32, generation: i32) -> i32 {
+    if jobs.len() != 99 || jobs[1] != 0 || index < 0 || index >= jobs[0] || index >= 32 { return 0 }
+    let row = 3u64 + index.to_u64() * 3
+    if jobs[row] != worker || jobs[row+1] != generation || jobs[row+2] != 0 { return 0 }
+    jobs[row+2] = 1
+    1
+}
+
+@export("dispatch_commit")
+pub fn dispatch_commit(mut jobs: [i32]) -> i32 {
+    if jobs.len() != 99 || jobs[1] != 0 || jobs[0] < 1 || jobs[0] > 32 { return 0 }
+    let i: i32 = 0
+    let row: u64 = 3
+    while i < jobs[0] {
+        if jobs[row+2] != 1 { return 0 }
+        row = row + 3
+        i = i + 1
+    }
+    jobs[1] = 1
+    1
+}

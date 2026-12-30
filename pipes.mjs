@@ -4,13 +4,15 @@ import {createInterface} from 'node:readline'
 import {allocate,Ledger,reference} from './engine.mjs'
 const now=()=>process.hrtime.bigint(), elapsed=t=>Number(now()-t)
 
-function start() {
-  const child=spawn(process.execPath,[fileURLToPath(new URL('./worker.mjs',import.meta.url))],{stdio:['pipe','pipe','inherit']})
+export function start(fds=[]) {
+  const child=spawn(process.execPath,[fileURLToPath(new URL('./worker.mjs',import.meta.url))],{stdio:['pipe','pipe','inherit',...fds]})
   let pending
   const reject=e=>{ pending?.reject(e); pending=null }
+  let ended=false
   child.on('error',reject)
   child.stdin.on('error',reject)
   const closed=new Promise(resolve=>child.once('close',code=>{
+    ended=true
     reject(Error('Worker exited'))
     resolve({pid:child.pid,code})
   }))
@@ -19,12 +21,19 @@ function start() {
   })
   function send(frame) {
     return new Promise((resolve,reject)=>{
-      if (pending || child.exitCode!==null) return reject(Error('Worker not ready'))
+      if (pending || ended || child.exitCode!==null || child.signalCode!==null) return reject(Error('Worker not ready'))
       pending={resolve,reject}
       child.stdin.write(JSON.stringify(frame)+'\n')
     })
   }
   return {child,send,closed}
+}
+
+export async function stop(workers) {
+  for (const w of workers) w.child.stdin.end()
+  const kill=setTimeout(()=>workers.forEach(w=>w.child.kill('SIGKILL')),400)
+  try {return await Promise.all(workers.map(w=>w.closed))}
+  finally {clearTimeout(kill)}
 }
 
 export async function ipc(fail,timeout) {
@@ -62,10 +71,7 @@ export async function ipc(fail,timeout) {
   } catch(e) {out.reason=expired?'Deadline exceeded':e.message}
   finally {
     clearTimeout(timer)
-    for (const w of workers) w.child.stdin.end()
-    const kill=setTimeout(()=>workers.forEach(w=>w.child.kill('SIGKILL')),400)
-    out.workers=await Promise.all(workers.map(w=>w.closed))
-    clearTimeout(kill)
+    out.workers=await stop(workers)
     out.total_ipc_ns=elapsed(startTime)
     out.commits=ledger.commits
     out.reaped=out.workers.length===2 && out.workers.every(w=>!!w.pid)

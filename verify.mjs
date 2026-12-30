@@ -88,6 +88,20 @@ try {
 
 // Verify the coordinator boundary directly, including duplicate admission,
 // stale replies after commit and strict fallback with only one page.
+const table=core.blood_alloc(99*4,16)>>>0
+assert(table)
+try {
+  assert.equal(core.dispatch_open(table,99,2),1)
+  assert.equal(core.dispatch_accept(table,99,1,1,1),1)
+  assert.equal(core.dispatch_accept(table,99,1,1,1),0)
+  assert.equal(core.dispatch_lost(table,99,0),1)
+  assert.equal(core.dispatch_accept(table,99,0,0,1),0)
+  assert.equal(core.dispatch_accept(table,99,0,1,1),0)
+  assert.equal(core.dispatch_commit(table,99),0)
+  assert.equal(core.dispatch_accept(table,99,0,1,2),1)
+  assert.equal(core.dispatch_commit(table,99),1)
+  assert.equal(core.dispatch_commit(table,99),0)
+} finally {core.blood_free(table,99*4)}
 const state=core.blood_alloc(262*4,16)>>>0
 const scratch=core.blood_alloc(1048576,16)>>>0
 assert(state && scratch)

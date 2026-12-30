@@ -39,14 +39,19 @@ async function main() {
   const [cmd,...args]=process.argv.slice(2)
   const text={type:'string'},list={...text,multiple:true}
   const options={json:{type:'boolean'},...({
-    expert:{weights:list,prefix:text,input:text,'top-k':text},
+    expert:{weights:list,prefix:text,input:text,'top-k':text,pipes:{type:'boolean'},fail:text,'timeout-ms':text},
     run:{donor:list,lost:text,unready:list,'target-mib':text,'block-mib':text,'budget-ms':text},
     ipc:{fail:text,'timeout-ms':text},serve:{host:text,port:text,paired:{type:'boolean'}}
   }[cmd]||{})}
   const {values:v}=parseArgs({args,options})
   let report
   if (cmd==='expert') {
-    report=(await import('./expert.mjs')).expert(v.weights,v.prefix,v.input,v['top-k']===undefined?undefined:number(v['top-k'],32))
+    if (!v.pipes && (v.fail!==undefined || v['timeout-ms']!==undefined)) throw Error('Expert fault and timeout options require --pipes')
+    const k=v['top-k']===undefined?undefined:number(v['top-k'],32)
+    const fail=v.fail??'none'
+    if (!['A','B','none'].includes(fail)) throw Error('Use A, B or none')
+    const pipes=v.pipes?{fail,timeout:number(v['timeout-ms']??10000,120000)}:null
+    report=await (await import('./expert.mjs')).expert(v.weights,v.prefix,v.input,k,pipes)
   } else if (cmd==='demo') {
     const cases=[simulate(defaults,'0'),simulate(defaults,'0',['1']),simulate(defaults.slice(0,6),'0')]
     const demo_passed=cases.map(c=>c.reason).join()==='complete,no_ready_replica,insufficient_capacity'
@@ -61,7 +66,7 @@ async function main() {
   } else {
     console.log(`CAESAR MATRIX / Blood + WebAssembly
 node matrix.mjs demo
-node matrix.mjs expert --weights SHARD.safetensors [--weights ...] --prefix NAME --input VECTOR.json [--top-k K]
+node matrix.mjs expert --weights SHARD.safetensors [--weights ...] --prefix NAME --input VECTOR.json [--top-k K] [--pipes [--fail A|B|none] [--timeout-ms N]]
 node matrix.mjs run [--donor ID:TOTAL:RESERVE:MS ...] [--lost ID] [--unready ID] [--target-mib N] [--block-mib N] [--budget-ms N]
 node matrix.mjs ipc [--fail A|B|none] [--timeout-ms N]
 node matrix.mjs serve [--host PRIVATE_IPV4] [--port N] [--paired]

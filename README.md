@@ -71,6 +71,18 @@ Blood reads FP32, FP16 or BF16 scalar values in row-major tiles, accumulates in 
 
 Limits: up to 16 local shards, 16 MiB per header, 65536 per matrix dimension, 1024 router rows and 32 selected experts. This is a focused reader for trusted [SafeTensors](https://github.com/huggingface/safetensors#format), not a general format validator. It follows the separate-projection [Qwen3 MoE layout](https://github.com/huggingface/transformers/blob/v4.51.3/src/transformers/models/qwen3_moe/modeling_qwen3_moe.py). No packed experts, quantized GGUF, shared expert branch, biases, attention, tokenizer or text generation. No pretrained checkpoint was used in the test. This command does not start a listener or send weights or activations to browsers. Treat output vectors as private. Never put private weights or activations in this repository.
 
+### Two-process SafeTensors execution
+
+Append `--pipes` to either `expert` command. For example, with your own trusted shards and normalized input:
+
+```sh
+node matrix.mjs expert --weights part1.safetensors --weights part2.safetensors --prefix model.layers.0.mlp --top-k 2 --input vector.json --pipes --timeout-ms 10000 --json
+```
+
+The parent evaluates the router once. Two local Node processes instantiate the same Blood module, inherit read-only handles to the selected shard files and read tiles at explicit offsets. They are trusted local processes, not isolated from those files. Keep files unchanged until completion. Only job metadata and vectors travel over anonymous pipes. Each worker evaluates a complete SwiGLU expert. Blood assigns nonzero routes alternately, rejects stale generations and duplicate replies, then closes the dispatch once. The parent combines vectors in the same order as the serial path. This mode does not independently recompute worker outputs. A single expert runs on A; B is a standby.
+
+To exercise recovery, add `--fail A` or `--fail B` (B needs at least two active routes). The chosen process exits with code 73 after its gate projection. Its peer retries the interrupted expert and takes over queued work. `pipes.attempts` lists zero-based **positions in selected**, not model IDs. `owner` 0 means A, 1 means B. `pipes.commits` counts completed dispatches, not individual projections. The timeout covers worker launch and dispatch, excluding initial routing, final reduction and shutdown. Invalid worker results or a deadline return NO-GO without a partial vector. Check `pipes.workers` and `pipes.reaped` for shutdown. `workspace_bytes` counts only the parent's tile and vector workspace. `node verify-expert.mjs` compares the serial and two-process paths without needing any checkpoint.
+
 ## Command line
 
 ```sh

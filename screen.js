@@ -1,9 +1,9 @@
 // Safari host: draw the actual four-lane layout and invoke Blood locally.
-'use strict';
+import {banks} from './banks.mjs';
 const el=id=>document.getElementById(id);
 const secret=location.hash.slice(1);
 const start=el('start');
-let core;
+let core, cache;
 for(let lane=0;lane<4;lane++) for(let i=0;i<18;i++) {
   const path=document.createElementNS('http://www.w3.org/2000/svg','path');
   const y=43+lane*56+i*1.14, end=43+(3-lane)*56+i*1.14;
@@ -37,7 +37,8 @@ start.onclick=async()=>{
     const job=await post('/join',{});
     if(document.hidden) throw Error('Paused. Keep this screen visible and try again.');
     const t=performance.now();
-    const values=job.blocks.map(row=>core.project(row[1],row[2],0,256));
+    cache.prepare(job.page);
+    const values=job.blocks.map(row=>cache.evaluate(row[1],row[2]));
     const result=await post('/result',{key:job.key,values});
     if(!result.correct || result.commits!==1) throw Error('Result did not match the station.');
     el('time').textContent=Math.round(performance.now()-t)+' ms';
@@ -46,7 +47,7 @@ start.onclick=async()=>{
     el('title').textContent='Results match.';
     el('tag').textContent='VERIFIED';
     el('hint').textContent=result.recovered?`The station recovered ${result.recovered} blocks. The group finished together.`:'The station checked every block and accepted one result for this round.';
-    el('values').textContent='This device: '+values.join(', ')+'. Mixed output: '+result.output.join(', ')+'.';
+    el('values').textContent='4 MiB of local coefficients. This page: '+values.join(', ')+'. Mixed output: '+result.output.join(', ')+'.';
     el('details').hidden=false;
     el('status').textContent='Finished. You can close this page.';
     document.body.dataset.mode='done';
@@ -62,8 +63,10 @@ start.onclick=async()=>{
     if(!/^[a-f0-9]{32}$/.test(secret)) throw Error('Open the full private link printed by the station.');
     const bytes=await (await fetch('/matrix.wasm')).arrayBuffer();
     core=(await WebAssembly.instantiate(bytes,{})).instance.exports;
+    core.__wasm_call_ctors();
+    cache=banks(core);
     if(core.project(0,7,0,256)!==-830) throw Error('This browser failed its calculation check.');
     start.disabled=false;start.textContent='Join this round';
-    el('status').textContent='Tap together to join the same group.';
+    el('status').textContent='Uses 4 MiB for experts. Tap together to join.';
   } catch(e) {start.textContent='Not connected';el('status').textContent=e.message}
 })();

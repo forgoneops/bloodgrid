@@ -2,6 +2,7 @@
 import {readFileSync} from 'node:fs'
 export const wasm = readFileSync(new URL('./matrix.wasm', import.meta.url))
 export const core = new WebAssembly.Instance(new WebAssembly.Module(wasm)).exports
+core.__wasm_call_ctors()
 export const inputs = [7,11,13,17]
 export const reference = () => inputs.map((x,i) => core.project(i,x,0,256))
 export const defaults = ['0:1536:512:3','1:1024:256:3','2:1280:512:3','3:768:256:9',

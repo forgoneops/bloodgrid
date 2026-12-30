@@ -31,6 +31,12 @@ This path targets foreground Safari with WebAssembly, Fetch and AbortController.
 
 **Trust boundary:** This is plain HTTP. The link fragment supplies a temporary bearer value, not encryption. A network observer can read requests and interfere with them. Use only a trusted isolated network, no port forwarding, no sensitive data. Restart to invalidate links. The station serves a fixed asset list and accepts numeric results, not programs. It does not persist sessions. Anyone with the link can join rounds while it runs.
 
+## Where the RAM goes
+
+Each participating page retains four 1 MiB banks in WebAssembly memory. Blood fills them from deterministic bank IDs, reusing them while the page keeps the same seat. Eight seats have 32 distinct banks, not 32 MiB of shared system RAM. This measures coefficient storage, not total browser memory or a guarantee against OS eviction. A round activates a subset of those banks. A new random seed changes the inputs each round. Only the assignments, input integers and results travel over HTTP.
+
+The station uses one reusable 1 MiB scratch bank to regenerate the reference sequentially. `reference_ms` is separate from `elapsed_ms`, which starts after the reference is ready. Recovery uses the saved reference value. This design deliberately checks every projection, so it demonstrates placement and recovery, not an inference speedup. `verify.mjs` mutates a real coefficient buffer and checks that the result changes, then tests eight independent Wasm instances. No trained weights are included.
+
 ## Command line
 
 ```sh
@@ -48,11 +54,11 @@ node verify.mjs
 
 ## Source and build
 
-`src/matrix.blood` owns placement, routing, admission, the cost model, two-of-four gating, integer dot products and mixing. `engine.mjs` owns host collections; JavaScript hosts handle CLI, clocks, child processes, HTTP, DOM and browser lifecycle. Every projection is a 256-term dot product. Adjacent pairs use distinct experts for the same input; the station mixes them with weights 2 and 1. This is a toy layer, not a trained router. No Python runtime is required.
+`src/matrix.blood` owns placement, routing, admission, the cost model, two-of-four gating, integer dot products and mixing. `engine.mjs` owns host collections; JavaScript hosts handle CLI, clocks, child processes, HTTP, DOM and browser lifecycle. The pipe fixture keeps its 256-term dot product. Browser projections read 262144 signed 32-bit coefficients each. Adjacent pairs use distinct experts for the same input; the station mixes them with weights 2 and 1. This is a toy layer, not a trained router. No Python runtime is required.
 
 Rebuild with [Blood](https://github.com/anomalyco/blood) 0.0.26, Clang with wasm32 support and `wasm-ld` on PATH (or set `BLOOD_WASM_LD` to its absolute path):
 
 ```sh
-BLOOD_JOBS=1 blood build --opt 1 --offline --target wasm32-unknown-unknown --emit cdylib -o matrix.wasm
+BLOOD_CPU=-mno-simd128 BLOOD_JOBS=1 blood build --opt 1 --offline --target wasm32-unknown-unknown --emit cdylib -o matrix.wasm
 node verify.mjs
 ```

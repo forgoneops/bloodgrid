@@ -1,1 +1,1 @@
-Package { name: "matrix", ffi: Ffi { symbols: ["slots", "capacity", "pair", "route", "admit", "project", "gate", "mix", "cost", "verdict"] } }
+Package { name: "matrix", ffi: Ffi { symbols: ["slots", "capacity", "pair", "route", "admit", "project", "gate", "mix", "cost", "verdict", "prepare_bank", "resident", "block_input", "bank_id"] } }

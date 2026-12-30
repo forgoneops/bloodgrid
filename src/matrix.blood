@@ -93,3 +93,45 @@ pub fn verdict(required: i32, available: i32, missing: i32, over: i32) -> i32 {
     if over != 0 { return 3 }
     0
 }
+
+// Each page holds four resident banks of 262144 signed 32-bit coefficients each.
+// Seed depends on the bank, not the session. No weights cross the wire.
+@export("prepare_bank")
+pub fn prepare_bank(mut weights: [i32], expert: i32) -> i32 {
+    if weights.len() != 262144 || expert < 0 || expert >= 32 { return 0 }
+    let i: u64 = 0
+    let state: i32 = expert + 1
+    while i < weights.len() {
+        state = (state * 25173 + 13849) % 65536
+        weights[i] = state % 23 - 11
+        i = i + 1
+    }
+    1
+}
+
+// The largest possible dot product is bounded by 262144 * 15 * 11.
+// A malformed buffer is rejected before use by the browser host.
+@export("resident")
+pub fn resident(weights: [i32], x: i32) -> i32 {
+    if weights.len() != 262144 || x < 0 || x > 65535 { return -2147483647 }
+    let value: i32 = 0
+    let state = x
+    for w in weights {
+        state = (state * 17405 + 1031) % 65536
+        value = value + (state % 31 - 15) * w
+    }
+    value
+}
+
+@export("block_input")
+pub fn block_input(seed: i32, index: i32) -> i32 {
+    (seed + 11 * (index / 2)) % 65536
+}
+
+// A page stores four lanes, other pages own disjoint banks. Adjacent
+// requests use different pages when possible, different lanes otherwise.
+@export("bank_id")
+pub fn bank_id(page: i32, x: i32, index: i32) -> i32 {
+    if page < 0 || page >= 8 { return -1 }
+    page * 4 + gate(x, index % 2)
+}

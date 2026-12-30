@@ -1,4 +1,5 @@
 // Single-use batch invitations. Browsers never receive executable job payloads.
+import {banks} from './banks.mjs'
 import {createServer} from 'node:http'
 import {isIPv4} from 'node:net'
 import {randomBytes} from 'node:crypto'
@@ -7,7 +8,7 @@ import {allocate,Ledger,core,wasm} from './engine.mjs'
 
 const id=()=>randomBytes(16).toString('hex')
 const assets=new Map([['/matrix.wasm',['application/wasm',wasm]]])
-for(const [path,type] of [['index.html','text/html'],['screen.js','text/javascript'],['screen.css','text/css']]) {
+for(const [path,type] of [['index.html','text/html'],['screen.js','text/javascript'],['banks.mjs','text/javascript'],['screen.css','text/css']]) {
   assets.set(path==='index.html'?'/':'/'+path,[type+'; charset=utf-8',readFileSync(new URL(path,import.meta.url))])
 }
 function reply(res,data,status=200) {
@@ -16,15 +17,20 @@ function reply(res,data,status=200) {
 }
 
 // Collect up to eight foreground volunteers. Each has a distinct ticket.
-// A balanced star placement keeps a ready copy of each block on the station.
+// The station can regenerate every block from its public bank index.
+const scratch=banks(core,true)
 function batch(seats,active,log) {
   const n=seats.length, count=n*4
   const plan=allocate(['station:'+ (count+1)+':1:0',...seats.map((_,i)=>`p${i}:5:1:0`)],count,1)
-  const jobs=plan.pairs.map((_,i)=>{
-    const x=7+Math.floor(i/2)*11
-    return [i,core.gate(x,i%2),x]
+  const seed=randomBytes(2).readUInt16LE()
+  const jobs=plan.pairs.map((pair,i)=>{
+    const page=pair.find(x=>x!==0)-1
+    const x=core.block_input(seed,i)
+    return [i,core.bank_id(page,x,i),x]
   })
-  const expected=jobs.map(([,expert,x])=>core.project(expert,x,0,256))
+  const before=performance.now()
+  const expected=jobs.map(([,expert,x])=>scratch.evaluate(expert,x))
+  const reference_ms=performance.now()-before
   const ledger=new Ledger(plan,expected)
   const started=performance.now(), run=id(), tickets=[]
   let finished=false
@@ -41,7 +47,7 @@ function batch(seats,active,log) {
     const result=ledger.commit()
     const output=[]
     for(let i=0;i<count;i+=2) output.push(core.mix(result[i],result[i+1]))
-    const record={run,participants:n,remote:count-recovered,recovered,commits:ledger.commits,
+    const record={run,seed,reference_ms,participants:n,remote:count-recovered,recovered,commits:ledger.commits,
       result,output,elapsed_ms:performance.now()-started,correct:result.every((x,i)=>x===expected[i])}
     log(record)
     for (const ticket of tickets) {
@@ -63,12 +69,12 @@ function batch(seats,active,log) {
     tickets.push(ticket)
     active.set(key,(values,response)=>{
       if(ticket.response || !Array.isArray(values) || values.length!==blocks.length ||
-         !values.every(v=>Number.isInteger(v)&&Math.abs(v)<100000)) return reply(response,{},409)
+         !values.every(v=>Number.isInteger(v)&&Math.abs(v)<=43253760)) return reply(response,{},409)
       ticket.response=response
       for (const [j,[block]] of blocks.entries()) ledger.receive(block,1,index+1,values[j])
       if(tickets.every(t=>t.response)) finish()
     })
-    reply(res,{key,blocks})
+    reply(res,{key,page:index,blocks})
   }
 }
 

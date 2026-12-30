@@ -5,14 +5,14 @@ import {station} from './station.mjs'
 
 // Run the same HTTP scenarios against either station. Never log the link.
 export const nativeHTTP=process.env.MATRIX_NATIVE
-export async function openStation(pages,paired=false,moe=false,publicLayer=null,top=null,input=null,text=false,checkpoint=null,sampled=false) {
+export async function openStation(pages,paired=false,moe=false,publicLayer=null,top=null,input=null,text=false,checkpoint=null,sampled=false,extra=[]) {
   if(!nativeHTTP) {
     const records=[]
     const s=station('test',r=>records.push(r),paired,moe)
     await new Promise(resolve=>s.listen(0,'127.0.0.1',resolve))
     return {base:'http://127.0.0.1:'+s.address().port,secret:'test',records,close(){s.close();s.closeAllConnections()}}
   }
-  const child=spawn(nativeHTTP,['serve','--port','0','--pages',String(pages),...(paired?['--paired']:[]),...(moe?['--moe']:[]),...(publicLayer?['--public-layer',publicLayer]:[]),...(top?['--top-k',String(top)]:[]),...(input?['--public-input',input]:[]),...(text?['--text']:[]),...(checkpoint?['--public-checkpoint',checkpoint]:[]),...(sampled?['--trusted-sample']:[])],
+  const child=spawn(nativeHTTP,['serve','--port','0','--pages',String(pages),...(paired?['--paired']:[]),...(moe?['--moe']:[]),...(publicLayer?['--public-layer',publicLayer]:[]),...(top?['--top-k',String(top)]:[]),...(input?['--public-input',input]:[]),...(text?['--text']:[]),...(checkpoint?['--public-checkpoint',checkpoint]:[]),...(sampled?['--trusted-sample']:[]),...extra],
     {stdio:['ignore','pipe','inherit'],timeout:20000})
   const done=once(child,'exit')
   async function close(){child.kill();await done}

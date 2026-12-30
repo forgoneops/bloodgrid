@@ -38,7 +38,10 @@ pub fn text_slot(mut words: [u16], id: i32, input: [f32], mut output: [f32]) -> 
     if hit { 2 } else { 1 }
 }
 
+@derive(std.Json)
+priv struct TextMode { text: bool, sampled: bool, file: bool, pages: i32, prompt: str, steps: u64 }
 priv struct TextRun {
+    prompt: str, steps: u64,
     sampled: bool, checks: u64, audit: Vec<u8>,
     file: bool,
     model: Decoder, fit: Fitted, ctx: Context, pending: Vec<Work>, keys: Vec<str>,
@@ -65,7 +68,7 @@ priv fn new_text() -> TextRun fails { std.Malformed } {
     text_state(move model, move fit, false)
 }
 priv fn text_state(move model: Decoder, move fit: Fitted, file: bool) -> TextRun {
-    TextRun { sampled: false, checks: 0, audit: Vec.new<u8>(), file, model: move model, fit: move fit, ctx: fresh_context(), pending: Vec.new<Work>(),
+    TextRun { prompt: "The station", steps: 48, sampled: false, checks: 0, audit: Vec.new<u8>(), file, model: move model, fit: move fit, ctx: fresh_context(), pending: Vec.new<Work>(),
         keys: Vec.new<str>(), parts: Vec.new<Vec<f32>>(), previous: Vec.new<str>(), report: "",
         owners: Vec.new<u64>(), retired: Vec.new<bool>(), takeovers: 0, rescue_at: 0,
         deadline: 0, output: Vec.new<u8>(), calls: Vec.filled<u64>(4, 0), recovered: 0 }
@@ -132,8 +135,11 @@ priv fn rescue_text(mut run: TextRun, slot: u64, now: u64) {
 
 priv fn text_api(fd: std.os.Fd, path: str, body: str, pages: i32, mut run: TextRun)
     needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let prompt = "The station"
-    if path == "/mode" { return answer(fd, "{\"text\":true,\"sampled\":${run.sampled},\"file\":${run.file},\"pages\":$pages,\"prompt\":\"$prompt\"}")? }
+    let prompt = run.prompt.clone()
+    if path == "/mode" {
+        let mode = TextMode { text: true, sampled: run.sampled, file: run.file, pages, prompt: prompt.clone(), steps: run.steps }
+        return answer(fd, std.json.encode(mode))?
+    }
     let now = std.perf.now_ns()
     if path == "/join" {
         if now >= run.deadline {
@@ -232,7 +238,7 @@ priv fn text_api(fd: std.os.Fd, path: str, body: str, pages: i32, mut run: TextR
     let token = best_char(run.fit.head, h)
     if token != 95 {
         run.output.push((token+32).to_u8())
-        if run.output.len() < 48 { return answer(fd, next_text(mut run, token, slot)?)? }
+        if run.output.len() < run.steps { return answer(fd, next_text(mut run, token, slot)?)? }
     }
     run.deadline = 0
     let result = TextResult { sampled: run.sampled, checks: run.checks, unchecked: 2*pos-run.checks,

@@ -231,8 +231,18 @@ priv fn fit_head(m: Decoder, corpus: str) -> Fitted fails { std.Malformed } {
     Fitted { head: move head, samples: states.len(), errors }
 }
 
+priv fn validate_prompt(prompt: str, limit: u64) fails { std.Malformed } {
+    require_valid(prompt.len() >= 1 && prompt.len() <= 128 && limit > 0 && limit <= 129-prompt.len())?
+    let i: u64 = 0
+    while i < prompt.len() {
+        let _ = char_id(prompt.byte(i))?
+        i = i+1
+    }
+}
+
 priv fn generate(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process }
-    fails { std.Malformed, std.Overflow, std.sys.IoError } {
+    fails { std.Malformed, std.Overflow, std.sys.IoError, std.json.Bad } {
+    let checkpoint = ""
     let path = ""
     let prompt = ""
     let export_file = false
@@ -244,7 +254,8 @@ priv fn generate(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.P
         if args[i] == "--export-checkpoint" { export_file = true; i = i+1; continue }
         if args[i] == "--pipes" { pipes = true; i = i+1; continue }
         require_valid(i+1 < args.len())?
-        if args[i] == "--corpus" { path = args[i+1].clone() }
+        if args[i] == "--corpus" { require_valid(path == "" && args[i+1] != "")?; path = args[i+1].clone() }
+        else if args[i] == "--checkpoint" { require_valid(checkpoint == "" && args[i+1] != "")?; checkpoint = args[i+1].clone() }
         else if args[i] == "--prompt" { prompt = args[i+1].clone() }
         else if args[i] == "--fail" {
             require_valid(victim == -1 && (args[i+1] == "A" || args[i+1] == "B"))?
@@ -256,7 +267,13 @@ priv fn generate(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.P
     }
     require_valid(pipes || victim == -1)?
     require_valid(!export_file || (!pipes && prompt == ""))?
-    require_valid(export_file || prompt.len() >= 1 && prompt.len() <= 128 && limit > 0 && limit <= 129-prompt.len())?
+    if !export_file { validate_prompt(prompt, limit)? }
+    if checkpoint != "" {
+        require_valid(path == "" && !pipes && !export_file)?
+        let saved = load_text(checkpoint)?
+        return decode_local(saved.model, saved.fit.head, prompt, limit, 0, 0, "checkpoint-character-moe")?
+    }
+    require_valid(path != "")?
     let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
     let size = std.sys.Fs.size(fd)?
@@ -268,7 +285,6 @@ priv fn generate(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.P
     let head = fitted.head
     let samples = fitted.samples
     let errors = fitted.errors
-    i = 0
     if pipes {
         let report = generate_pair(m, head, prompt, limit, victim, samples, errors)?
         require_valid(report.stop != "close_error")?
@@ -276,11 +292,16 @@ priv fn generate(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.P
         std.sys.Stdio.write_out("$encoded\n")?
         return 0
     }
+    decode_local(m, head, prompt, limit, samples, errors, "local-character-moe")?
+}
+
+priv fn decode_local(m: Decoder, head: [Vec<f32>], prompt: str, limit: u64, samples: u64, errors: u64, scope: str)
+    -> u8 needs { std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
     let ctx = fresh_context()
     let calls = Vec.filled<u64>(4, 0)
     let output = Vec.new<u8>()
     let stop = "limit"
-    i = 0
+    let i: u64 = 0
     let token = char_id(prompt.byte(0))?
     while output.len() < limit {
         let h = decode_step(m, mut ctx, token, mut calls)?
@@ -290,7 +311,7 @@ priv fn generate(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.P
         if token == 95 { stop = "eos"; break }
         output.push((token+32).to_u8())
     }
-    let report = Generation { scope: "local-character-moe", workers: Vec.new<ProcessResult>(), retries: 0, completion: std.text.from_utf8(output)?, stop,
+    let report = Generation { scope: scope.clone(), workers: Vec.new<ProcessResult>(), retries: 0, completion: std.text.from_utf8(output)?, stop,
         samples, fit_errors: errors, cache_positions: ctx.keys.len(), expert_calls: move calls }
     let encoded = std.json.encode(report)
     std.sys.Stdio.write_out("$encoded\n")?

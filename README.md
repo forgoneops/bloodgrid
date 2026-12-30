@@ -88,7 +88,7 @@ These are simulations, not device probes. All output is JSON. A successful simul
 ./matrix generate --corpus examples/lines.txt --prompt 'The station'
 ```
 
-This standalone Blood experiment fits a linear next-character classifier in memory on every invocation, then greedily decodes one character at a time. It does not retrieve a line or consult the corpus during decoding. The frozen feature extractor is a single 64-channel decoder block with seeded token and position embeddings, RMS normalization, one causal attention head with a KV cache, residuals, and four SwiGLU experts routed top-2. Only the readout learns. No weights are downloaded or saved. The browser station does not participate.
+With `--corpus`, this standalone Blood experiment fits a linear next-character classifier in memory on each invocation, then greedily decodes one character at a time. It does not retrieve a line or consult the corpus during decoding. The frozen feature extractor is a single 64-channel decoder block with seeded token and position embeddings, RMS normalization, one causal attention head with a KV cache, residuals, and four SwiGLU experts routed top-2. Only the readout learns. No weights are downloaded or saved. The browser station does not participate.
 
 Use a trusted printable ASCII corpus of up to 1024 bytes, one independent sequence per line, at most 128 characters per line. The prompt must be nonempty. `--steps` defaults to 48 and must fit the 128-position context (`prompt length + steps - 1 <= 128`). Use `--steps 6` to cap the completion at six characters.
 
@@ -115,7 +115,7 @@ Open the printed private link and select **Generate text**. The default is loopb
 
 Run `./matrix serve --text --pages 4` for one expert per page. Open the private link on all pages and start within 30 seconds. With multiple pages, the station initially assigns ownership by expert ID modulo page count in join order. Each position selects two experts. If both belong to the same page, it computes both; idle pages poll without receiving activations. The station merges in router order and advances once. A page is not proof of a separate device.
 
-This mode uses an embedded copy of the six example lines and fixes the prompt to `The station`. It does not expose a custom corpus. The station fits the same readout as `generate`, owns attention and KV state, and sends a 64-value activation plus the assigned expert ID(s) at each position. The page returns its assigned projections and displays the evolving completion. By default the station recomputes both projections, uses matching results and substitutes its reference for disagreements. `remote` counts accepted client projections including any unchecked ones, not saved work. This proves an execution path, not speedup or extra RAM.
+By default this mode uses the six embedded example lines, the prompt `The station` and a 48-character completion cap. It does not expose a custom corpus. The station fits the same readout as `generate`, owns attention and KV state, and sends a 64-value activation plus the assigned expert ID(s) at each position. The page returns its assigned projections and displays the evolving completion. By default the station recomputes both projections, uses matching results and substitutes its reference for disagreements. `remote` counts accepted client projections including any unchecked ones, not saved work. This proves an execution path, not speedup or extra RAM.
 
 Each Blood/Wasm slot holds three 64×64 F32 matrices (48 KiB). Two pages reserve 96 KiB each, three reserve 96/48/48 KiB, and four reserve 48 KiB each when active. With one page, both experts run through one replaceable slot. These figures exclude tags, activations, Wasm heap and browser overhead. The seeded demo generates weights on demand. The station retains the full model. Closing a run releases the client slots.
 
@@ -143,6 +143,19 @@ The report distinguishes `checks` (local reference projections during decoding),
 Use a new output path. Export writes binary SafeTensors to stdout. Only the readout is fitted; the other parameters are frozen. The native station reads all 20 F32 tensors into memory at startup, without fitting or consulting the corpus. This fixed Matrix v1 character model is not a general LLM loader. It expects `matrix.v1.*.weight` tensors of width 64: embedding (95 rows), position (128), q/k/v/o (64 each), router (4), experts.0 through experts.3 with gate/up/down (64 each), and head (96). Selected tensors must be finite and disjoint. Use a trusted, stable file. This is not a general file validator.
 
 This option is loopback-only. Use only non-sensitive examples: each participant can receive the experts assigned to it over time. On a slot miss, the page fetches the assigned 49,152-byte triple for its current ticket and position. A hit skips the request. The browser has transient HTTP buffers in addition to the Wasm slot. The station checks every projection by default. With two or four pages the example needed four expert downloads in total (196,608 bytes), versus 36 with the previous two-page rotating slots. This counts weight payload only, not activations, polling or HTTP overhead. A single page still reloads on switches. This mode tests correctness and bounded resident weight storage, not throughput.
+
+### Compare local and distributed decoding without refitting
+
+After exporting `example.safetensors`, use the same checkpoint and input in both modes:
+
+```sh
+./matrix generate --checkpoint example.safetensors --prompt 'A small bird' --steps 6
+./matrix serve --text --pages 3 --public-checkpoint example.safetensors --public-prompt 'A small bird' --steps 6
+```
+
+Open the printed link in three foreground pages. The example returns ` cross` (including the leading space), stopping at the requested limit, not a learned line ending. This is a training prefix, not a generalization test. Local checkpoint mode reports `checkpoint-character-moe`; `samples` and `fit_errors` are zero because no fitting occurs. Do not combine `--checkpoint` with `--corpus`, `--pipes` or export.
+
+`--public-prompt` is a station-wide setting visible to all joined pages, not private chat. Like `--public-checkpoint`, it requires `127.0.0.1`. Use only non-sensitive text. Both modes require nonempty printable ASCII, a positive step cap and `prompt length + steps - 1 <= 128`. The station validates these before listening.
 
 ### Native HTTP station
 

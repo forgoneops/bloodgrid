@@ -135,6 +135,40 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
   const checkpoint=dir+'/example.safetensors'
   try {
   await fs.writeFile(checkpoint,file)
+  const prompt='A small bird', steps=6
+  const options=['--prompt',prompt,'--steps',String(steps)]
+  const local=spawnSync(nativeHTTP,['generate','--checkpoint',checkpoint,...options],{encoding:'utf8',timeout:5000})
+  assert.equal(local.status,0,local.stderr)
+  const saved=JSON.parse(local.stdout)
+  assert.equal(saved.scope,'checkpoint-character-moe')
+  assert.equal(saved.samples,0)
+  assert.equal(saved.stop,'limit')
+  assert.equal(saved.completion,' cross')
+  const trio=await openStation(3,false,false,null,null,null,true,checkpoint,false,
+    ['--public-prompt',prompt,'--steps',String(steps)])
+  try {
+    const mode=await (await submit(trio,'/mode',{})).json()
+    assert.equal(mode.prompt,prompt)
+    assert.equal(mode.steps,steps)
+    const {decodeText}=await import('./layer.mjs')
+    const bytes=await (await fetch(trio.base+'/matrix.wasm')).arrayBuffer()
+    const reports=await Promise.all([0,1,2].map(async()=>{
+      const page=(await WebAssembly.instantiate(bytes,{})).instance.exports
+      page.__wasm_call_ctors()
+      return decodeText(page,async(path,data)=>{
+        const response=await submit(trio,path,data)
+        assert.equal(response.status,200)
+        return path==='/shard'?new Uint8Array(await response.arrayBuffer()):response.json()
+      },()=>{})
+    }))
+    for(const result of reports) {
+      for(const field of ['completion','stop','cache_positions','expert_calls']) assert.deepEqual(result[field],saved[field])
+      assert.equal(result.recovered,0)
+      assert.equal(result.unchecked,0)
+      assert.equal(result.takeovers,0)
+    }
+    console.log('Checkpoint local vs three pages:',prompt+saved.completion,saved.stop,saved.cache_positions)
+  } finally {await trio.close()}
   for(const [count,drop] of [[2,false],[4,false],[2,true]]) {
   const slots=Array.from({length:count},(_,i)=>i)
   const downloads=slots.map(()=>0)

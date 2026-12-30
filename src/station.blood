@@ -219,6 +219,8 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
     let enabled = false
     let sampled = false
     let checkpoint = ""
+    let prompt = ""
+    let steps: u64 = 0
     let moe = false
     let pages: i32 = 1
     let paired: i32 = 0
@@ -241,6 +243,15 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
                 top = numeric(args[i], true)?
                 require_valid(top <= 8)?
             }
+            else if flag == "--public-prompt" {
+                require_valid(prompt == "" && args[i] != "")?
+                prompt = args[i].clone()
+            }
+            else if flag == "--steps" {
+                require_valid(steps == 0)?
+                steps = std.num.parse_u64(args[i])?
+                require_valid(steps > 0)?
+            }
             else if flag == "--public-checkpoint" {
                 require_valid(checkpoint == "" && args[i] != "")?
                 checkpoint = args[i].clone()
@@ -259,10 +270,16 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
         }
     }
     require_valid(checkpoint == "" || (enabled && host == "127.0.0.1"))?
-    require_valid(!sampled || enabled)?
+    require_valid(prompt == "" || (enabled && host == "127.0.0.1"))?
+    require_valid(enabled || (!sampled && steps == 0))?
     if enabled {
+        if prompt == "" { prompt = "The station" }
+        if steps == 0 { steps = 48 }
+        validate_prompt(prompt, steps)?
         if checkpoint == "" { text.push(new_text()?) } else { text.push(load_text(checkpoint)?) }
         text[0].sampled = sampled
+        text[0].prompt = move prompt
+        text[0].steps = steps
     }
     require_valid(text.is_empty() || (!moe && paired == 0 && pages >= 1 && pages <= 4))?
     require_valid(pages <= 8 && port <= 65535 && !host.contains(":") && host != "0.0.0.0")?

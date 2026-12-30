@@ -77,7 +77,7 @@ async function generateText() {
     el('blocks').textContent=2*job.position;
   });
   el('devices').textContent=textPages;
-  el('title').textContent='Sentence ready.';
+  el('title').textContent=result.stop==='limit'?'Character limit reached.':'Text ready.';
   el('hint').textContent=prefix+result.completion;
   el('time').textContent=Math.round(performance.now()-t)+' ms';
   el('blocks').textContent=result.remote+' / '+(result.remote+result.recovered);
@@ -167,6 +167,8 @@ start.onclick=async()=>{
     if(mode.text) {
       textRun=(await import('./layer.mjs')).decodeText;
       prefix=mode.prompt;
+      el('hint').style.overflowWrap='anywhere';
+      el('hint').style.whiteSpace='pre-wrap';
       textPages=mode.pages;
       el('tag').textContent='CHARACTER MODEL · TOP 2';
       el('title').textContent='Finish the line.';
@@ -176,7 +178,7 @@ start.onclick=async()=>{
         el('tag').textContent='TRUSTED · SAMPLED';
         el('status').textContent='Only some results are checked. Use trusted pages only. Errors may change the text.';
       }
-      start.textContent='Generate text';
+      start.textContent=`Generate up to ${mode.steps} ${mode.steps===1?'character':'characters'}`;
       start.disabled=false;
       return;
     }

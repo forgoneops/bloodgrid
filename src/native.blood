@@ -1,0 +1,153 @@
+namespace matrix
+
+// Native host for the same kernels exported to WebAssembly. Paths are
+// supplied explicitly and must name trusted files stable for the whole run.
+priv struct Shard { path: str, header: Vec<u8>, size: u64 }
+priv struct Tensor { path: str, offset: u64, rows: u64, cols: u64, format: i32 }
+
+priv fn require_valid(ok: bool) fails { std.Malformed } {
+    if !ok { fail std.Malformed { at: 0 } }
+}
+
+priv fn open_shard(path: str) -> Shard needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    let head = std.sys.Fs.read_exact_at(fd, 0, 8)?
+    let n = std.bytes.load_u64_le(head, 0)
+    require_valid(n >= 2 && n <= 16777216 && n + 8 <= size)?
+    let header = std.sys.Fs.read_exact_at(fd, 8, n)?
+    require_valid(header[0] == 123)?
+    Shard { path: path.clone(), header: move header, size }
+}
+
+priv fn lookup(shards: [Shard], base: str) -> Tensor fails { std.json.Bad, std.Malformed } {
+    let found = false
+    let result = Tensor { path: "", offset: 0, rows: 0, cols: 0, format: 0 }
+    for shard in shards {
+        let root = std.json.Cursor.new(shard.header)
+        require_valid((root.get_field("${base}.bias")?) is .None)?
+        if root.get_field("${base}.weight")? is .Some(t) {
+            require_valid(!found)?
+            let shape = t.field("shape")?.decode<Vec<u64>>()?
+            let offsets = t.field("data_offsets")?.decode<Vec<u64>>()?
+            let dtype = t.field("dtype")?.as_str()?
+            let format: i32 = if dtype == "F32" { 0 } else if dtype == "F16" { 1 } else if dtype == "BF16" { 2 } else { -1 }
+            require_valid(shape.len() == 2 && offsets.len() == 2 && format >= 0)?
+            let rows = shape[0]
+            let cols = shape[1]
+            require_valid(rows > 0 && rows <= 65536 && cols > 0 && cols <= 65536)?
+            let start = 8 + shard.header.len()
+            let width: u64 = if format == 0 { 4 } else { 2 }
+            require_valid(offsets[0] <= offsets[1] && offsets[1] <= shard.size - start)?
+            require_valid(offsets[1] - offsets[0] == rows * cols * width)?
+            result = Tensor { path: shard.path.clone(), offset: start + offsets[0], rows, cols, format }
+            found = true
+        }
+    }
+    require_valid(found)?
+    result
+}
+
+priv fn multiply(t: Tensor, x: [f32]) -> Vec<f32> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    require_valid(x.len() == t.cols)?
+    let fd = std.sys.Fs.open(t.path, std.sys.OpenHow.Read)?
+    defer std.sys.close_quiet(move fd)
+    let row_bytes = t.cols * (if t.format == 0 { 4u64 } else { 2u64 })
+    let step = 1048576u64 / row_bytes
+    let out = Vec.filled<f32>(t.rows, 0.0)
+    let raw = Vec.filled<u16>(std.num.min(t.rows, step) * row_bytes / 2, 0)
+    let row: u64 = 0
+    while row < t.rows {
+        let length = std.num.min(t.rows - row, step)
+        let bytes = std.sys.Fs.read_exact_at(fd, t.offset + row * row_bytes, length * row_bytes)?
+        let n = bytes.len() / 2
+        let i: u64 = 0
+        while i < n {
+            raw[i] = std.bytes.load_u16_le(bytes, i * 2)
+            i = i + 1
+        }
+        let tile = raw[0..n]
+        let part = out.items.slice_mut(row, row + length)
+        require_valid(expert_rows(tile, t.format, x, mut part) == 1)?
+        row = row + length
+    }
+    out
+}
+
+priv fn execute(shards: [Shard], prefix: str, x: [f32], k: i32) -> Vec<f32>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let probs = Vec.filled<f32>(1, 1.0)
+    if k > 0 {
+        let router = lookup(shards, "${prefix}.gate")?
+        require_valid(router.rows <= 1024)?
+        let scores = multiply(router, x)?
+        probs = Vec.filled<f32>(scores.len(), 0.0)
+        require_valid(router_topk(scores, mut probs, k) == 1)?
+    }
+    let out = Vec.filled<f32>(x.len(), 0.0)
+    let base = prefix.clone()
+    let i: u64 = 0
+    while i < probs.len() {
+        if probs[i] > 0.0 {
+            if k != 0 { base = "${prefix}.experts.$i" }
+            let left = multiply(lookup(shards, "${base}.gate_proj")?, x)?
+            let right = multiply(lookup(shards, "${base}.up_proj")?, x)?
+            require_valid(expert_activate(mut left, right) == 1)?
+            let result = multiply(lookup(shards, "${base}.down_proj")?, left)?
+            require_valid(expert_add(mut out, result, probs[i]) == 1)?
+        }
+        i = i + 1
+    }
+    out
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.json.Bad, std.Overflow } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 0 || args[0] == "--help" {
+            std.sys.Stdio.write_out("matrix expert --weights FILE [--weights FILE ...] --prefix NAME --input VECTOR.json [--top-k K] [--json]\n")?
+            return
+        }
+        require_valid(args[0] == "expert")?
+        let shards = Vec.new<Shard>()
+        let prefix = ""
+        let input = ""
+        let k: i32 = 0
+        let i: u64 = 1
+        while i < args.len() {
+            let flag = args[i]
+            i = i + 1
+            if flag != "--json" {
+                require_valid(i < args.len())?
+                let value = args[i]
+                if flag == "--weights" {
+                    require_valid(shards.len() < 16)?
+                    shards.push(open_shard(value)?)
+                } else if flag == "--prefix" {
+                    require_valid(prefix == "")?
+                    prefix = value.clone()
+                } else if flag == "--input" {
+                    require_valid(input == "")?
+                    input = value.clone()
+                } else if flag == "--top-k" {
+                    let n = std.num.parse_u64(value)?
+                    require_valid(k == 0 && n > 0 && n <= 32)?
+                    k = n.to_i32()
+                } else { fail std.Malformed { at: i } }
+                i = i + 1
+            }
+        }
+        require_valid(prefix != "" && input != "" && !shards.is_empty())?
+        let fd = std.sys.Fs.open(input, std.sys.OpenHow.Read)?
+        defer std.sys.close_quiet(move fd)
+        let size = std.sys.Fs.size(fd)?
+        require_valid(size <= 4194304)?
+        let data = std.sys.Fs.read_exact_at(fd, 0, size)?
+        let x = std.json.decode<Vec<f32>>(std.text.from_utf8(data)?)?
+        require_valid(x.len() > 0 && x.len() <= 65536)?
+        let result = execute(shards, prefix, x, k)?
+        let encoded = std.json.encode(result)
+        std.sys.Stdio.write_out("{\"verdict\":\"GO\",\"output\":$encoded}\n")?
+    }
+}

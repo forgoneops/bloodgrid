@@ -63,6 +63,25 @@ In strict mode each participating page retains four 1 MiB banks in WebAssembly m
 
 The station uses one reusable 1 MiB scratch bank to regenerate the reference sequentially. `reference_ms` measures finalization, including any local projections. It is included in `elapsed_ms`, which runs from dispatch until commit. Paired mode uses the same page buffer size, loading requested banks on demand. `verify.mjs` mutates a real coefficient buffer and checks that the result changes, then tests eight independent Wasm instances. No trained weights are included.
 
+## Native Blood CLI
+
+The single-process `expert` path runs directly in Blood without Node.js, Python, a browser or a Wasm runtime. Build from the repository root with [Blood](https://github.com/anomalyco/blood) 0.0.26 and a compatible native Clang toolchain:
+
+```sh
+BLOOD_JOBS=1 blood build matrix.main --opt 1 --offline -o matrix
+./matrix --help
+```
+
+Use your own trusted, immutable local shards. Example for a normalized top-2 layer:
+
+```sh
+./matrix expert --weights part1.safetensors --weights part2.safetensors --prefix model.layers.0.mlp --top-k 2 --input vector.json
+```
+
+For one expert, omit `--top-k` and supply the specific expert prefix, such as `model.layers.0.mlp.experts.2`. The input file contains a single JSON array of numbers, not text or token IDs. Success prints a JSON object with `verdict` and `output`. Invalid input or I/O errors return nonzero without a partial vector. The native reader checks selected tensor dimensions, offsets, precision, and duplicates across shards. It is not a full file validator. It keeps file headers in memory, reopens shards for the active projections and reads up to 1 MiB per tile plus a decoded word buffer. Do not modify the files during a run.
+
+To compare native and WebAssembly execution using disposable synthetic shards, run `MATRIX_NATIVE=./matrix node verify-expert.mjs`. Node is needed for this cross-check, not for native inference. The test compares the output after rounding the JSON numbers to FP32. The native build has been exercised on Linux x86-64, not on macOS. The server, browser, simulation and multi-process commands still use the JavaScript host below.
+
 ## Local SafeTensors experts
 
 Try the deterministic file-based test without a model:
@@ -114,7 +133,7 @@ node verify.mjs
 
 ## Source and build
 
-`src/matrix.blood` owns the browser round state, placement, routing, reply admission, replica comparison, recovery, commit, the cost model, two-of-four gating, integer dot products and mixing. `engine.mjs` owns host collections; JavaScript hosts handle CLI, clocks, child processes, HTTP, DOM and browser lifecycle. The pipe fixture keeps its 256-term dot product. Browser projections read 262144 signed 32-bit coefficients each. Adjacent pairs use distinct experts for the same input; the station mixes them with weights 2 and 1. This is a toy layer, not a trained router. No Python runtime is required.
+`src/matrix.blood` owns the browser round state, placement, routing, reply admission, replica comparison, recovery, commit, the cost model, two-of-four gating, integer dot products and mixing. `src/native.blood` implements the standalone expert CLI. `engine.mjs` owns host collections for the JavaScript path, which also handles clocks, child processes, HTTP, DOM and browser lifecycle. The pipe fixture keeps its 256-term dot product. Browser projections read 262144 signed 32-bit coefficients each. Adjacent pairs use distinct experts for the same input; the station mixes them with weights 2 and 1. This is a toy layer, not a trained router. No Python runtime is required.
 
 Rebuild with [Blood](https://github.com/anomalyco/blood) 0.0.26, Clang with wasm32 support and `wasm-ld` on PATH (or set `BLOOD_WASM_LD` to its absolute path):
 

@@ -3,3 +3,5 @@
 *.gguf
 vector.json
 private/
+/matrix
+/matrix.exe

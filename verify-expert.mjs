@@ -22,10 +22,30 @@ function shard(name,entries) {
   len.writeBigUInt64LE(BigInt(meta.length))
   writeFileSync(file(name),Buffer.concat([len,meta,...buffers]))
 }
+const binary=process.env.MATRIX_NATIVE
+let compared=0, refused=0
 function run(status,extra=[]) {
-  const p=spawnSync(process.execPath,['matrix.mjs','expert','--weights',file('a.safetensors'),
-    '--weights',file('b.safetensors'),'--prefix',prefix,'--input',file('x.json'),'--json',...extra],
-    {encoding:'utf8',timeout:8000})
+  const args=['expert','--weights',file('a.safetensors'),
+    '--weights',file('b.safetensors'),'--prefix',prefix,'--input',file('x.json'),'--json',...extra]
+  const options={encoding:'utf8',timeout:8000}
+  const p=spawnSync(process.execPath,['matrix.mjs',...args],options)
+  if(binary && !extra.includes('--pipes')) {
+    const native=spawnSync(binary,args,options)
+    assert.ifError(native.error)
+    assert.equal(native.signal,null)
+    if(status===0) {
+      assert.equal(native.status,0,native.stderr)
+      const report=JSON.parse(native.stdout)
+      assert.equal(report.verdict,'GO')
+      // Blood prints the shortest round-tripping F32 decimal, not a JS double.
+      assert.deepEqual(report.output.map(Math.fround),JSON.parse(p.stdout).output.map(Math.fround))
+      compared++
+    } else {
+      assert.notEqual(native.status,0)
+      assert.equal(native.stdout,'')
+      refused++
+    }
+  }
   assert.equal(p.status,status,p.stderr)
   if(status===2) {assert.equal(p.stdout,''); return p.stderr}
   return JSON.parse(p.stdout)
@@ -104,6 +124,7 @@ try {
   assert(Math.abs(tiled.output[0]-silu(1))<1e-6 && Math.abs(tiled.output.at(-1)-silu(-1))<1e-6)
   assert(tiled.output.slice(1,-1).every(v=>v===0))
   console.log('PASS: tile boundary, invalid header, nonfinite, input length, duplicate projection')
+  if(binary) console.log('Native Blood vs Wasm:',{compared,refused})
 } finally {
   rmSync(dir,{recursive:true,force:true})
   assert(!existsSync(dir))

@@ -230,7 +230,11 @@ pub fn round_finish(mut state: [i32], mut scratch: [i32]) -> i32 {
 // little-endian words; no expansion of an entire matrix is necessary.
 // format: 0 = F32, 1 = F16, 2 = BF16. Reject malformed or nonfinite work.
 @export("expert_rows")
-pub fn expert_rows(raw: [u16], format: i32, input: [f32], mut output: [f32]) -> i32 {
+pub fn export_expert_rows(raw: [u16], format: i32, input: [f32], mut output: [f32]) -> i32 {
+    expert_rows(raw, format, input, mut output)
+}
+
+priv fn expert_rows(raw: [u16], format: i32, input: [f32], mut output: [f32]) -> i32 {
     if format < 0 || format > 2 || input.len() == 0 || output.len() == 0 { return 0 }
     let stride: u64 = if format == 0 { 2 } else { 1 }
     if raw.len() != input.len() * output.len() * stride { return 0 }
@@ -258,7 +262,11 @@ pub fn expert_rows(raw: [u16], format: i32, input: [f32], mut output: [f32]) -> 
 }
 
 @export("expert_activate")
-pub fn expert_activate(mut gate_values: [f32], up: [f32]) -> i32 {
+pub fn export_expert_activate(mut gate_values: [f32], up: [f32]) -> i32 {
+    expert_activate(mut gate_values, up)
+}
+
+priv fn expert_activate(mut gate_values: [f32], up: [f32]) -> i32 {
     if gate_values.len() == 0 || gate_values.len() != up.len() { return 0 }
     let i: u64 = 0
     while i < up.len() {
@@ -279,7 +287,11 @@ pub fn expert_activate(mut gate_values: [f32], up: [f32]) -> i32 {
 
 // Normalized top-k softmax. Equal scores prefer the lower expert index.
 @export("router_topk")
-pub fn router_topk(scores: [f32], mut probs: [f32], k: i32) -> i32 {
+pub fn export_router_topk(scores: [f32], mut probs: [f32], k: i32) -> i32 {
+    router_topk(scores, mut probs, k)
+}
+
+priv fn router_topk(scores: [f32], mut probs: [f32], k: i32) -> i32 {
     if scores.len() != probs.len() || scores.len() > 1024 || k < 1 || k > 32 { return 0 }
     let i: u64 = 0
     while i < scores.len() {
@@ -312,7 +324,11 @@ pub fn router_topk(scores: [f32], mut probs: [f32], k: i32) -> i32 {
 }
 
 @export("expert_add")
-pub fn expert_add(mut acc: [f32], vector: [f32], weight: f32) -> i32 {
+pub fn export_expert_add(mut acc: [f32], vector: [f32], weight: f32) -> i32 {
+    expert_add(mut acc, vector, weight)
+}
+
+priv fn expert_add(mut acc: [f32], vector: [f32], weight: f32) -> i32 {
     if acc.len() != vector.len() || weight < 0.0 || weight > 1.0 { return 0 }
     let i: u64 = 0
     while i < vector.len() {

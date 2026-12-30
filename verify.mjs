@@ -132,13 +132,16 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
   const checkpoint=dir+'/example.safetensors'
   try {
   await fs.writeFile(checkpoint,file)
-  const downloads=[0,0]
-  const duo=await openStation(2,false,false,null,null,null,true,checkpoint)
+  for(const count of [2,4]) {
+  const slots=Array.from({length:count},(_,i)=>i)
+  const downloads=slots.map(()=>0)
+  const duo=await openStation(count,false,false,null,null,null,true,checkpoint)
   try {
     const {decodeText}=await import('./layer.mjs')
     const bytes=await (await fetch(duo.base+'/matrix.wasm')).arrayBuffer()
-    const ids=[[],[]]
-    const results=await Promise.all([0,1].map(async slot=>{
+    const ids=slots.map(()=>[])
+    let shared=0, injected=false
+    const results=await Promise.all(slots.map(async slot=>{
       const page=(await WebAssembly.instantiate(bytes,{})).instance.exports
       page.__wasm_call_ctors()
       return decodeText(page,async(path,data)=>{
@@ -152,28 +155,34 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
           downloads[slot]++
           return payload
         }
-        if(slot===1 && data.position===12) data.values[0][63]+=1
+        if(data.position===12 && !injected) {data.values[0][63]+=1;injected=true}
         const response=await submit(duo,path,data)
         assert.equal(response.status,200)
         if(data.position===0) assert.equal((await submit(duo,path,data)).status,409)
         return response.json()
-      },job=>{assert.equal(job.ids.length,1); ids[slot].push(job.ids[0])})
+      },job=>{
+        if(job.ids.length===2) shared++
+        ids[slot].push(...job.ids)
+      })
     }))
-    const [{localSlot:left,...a},{localSlot:right,...b}]=results
-    assert.deepEqual(a,b)
-    for(const [slot,stats] of [left,right].entries()) {
-      const hits=ids[slot].filter((id,i)=>i>0 && id===ids[slot][i-1]).length
-      assert.deepEqual(stats,{weightBytes:3*64*64*4,loads:ids[slot].length-hits,hits})
-    }
-    assert.deepEqual(downloads,[left.loads,right.loads])
-    console.log('Checkpoint bytes',file.length,'downloads',downloads)
+    const reports=results.map(({localSlot,...report},slot)=>{
+      const owned=new Set(ids[slot])
+      assert.equal(owned.size,4/count)
+      assert.equal(downloads[slot],owned.size)
+      assert.deepEqual(localSlot,{weightBytes:49152*owned.size,loads:owned.size,hits:ids[slot].length-owned.size})
+      return report
+    })
+    assert.equal(new Set(ids.flat()).size,4)
+    assert.equal(ids.flat().length,2*serial.cache_positions)
+    if(count===2) assert(shared>0)
+    for(const report of reports) assert.deepEqual(report,reports[0])
+    console.log('Owners',count,'downloads',downloads,'same owner steps',shared)
     for(const field of ['completion','stop','cache_positions','expert_calls']) assert.deepEqual(results[0][field],serial[field])
-    for(const list of ids) assert.equal(list.length,serial.cache_positions)
-    assert(ids[0].every((id,i)=>id!==ids[1][i]))
     assert.equal(results[0].recovered,1)
     assert.equal(results[0].remote,2*serial.cache_positions-1)
-    console.log('Two-page decode',ids.map(x=>x.length),results[0])
+    console.log('Decode',ids.map(x=>x.length),results[0].completion,results[0].recovered)
   } finally {await duo.close()}
+  }
   } finally {await fs.rm(dir,{recursive:true,force:true})}
   const stalled=nativePipes('stall',1)
   assert.equal(stalled.verdict,'NO-GO')

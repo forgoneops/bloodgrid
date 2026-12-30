@@ -260,7 +260,7 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
     if enabled {
         if checkpoint == "" { text.push(new_text()?) } else { text.push(load_text(checkpoint)?) }
     }
-    require_valid(text.is_empty() || (!moe && paired == 0 && pages >= 1 && pages <= 2))?
+    require_valid(text.is_empty() || (!moe && paired == 0 && pages >= 1 && pages <= 4))?
     require_valid(pages <= 8 && port <= 65535 && !host.contains(":") && host != "0.0.0.0")?
     require_valid(input == "" || path != "")?
     require_valid(path == "" || (moe && host == "127.0.0.1"))?

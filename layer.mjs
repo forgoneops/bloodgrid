@@ -4,13 +4,9 @@ export const vectors=[[2,-1],[1,2],[-2,1],[-1,-2]]
 // One foreground page, one live allocation. Tickets authorize a round;
 // they never identify weights. A missing revision forces a cold load.
 export async function decodeText(core,post,progress) {
-  const weights=24576, words=weights+1, size=512+words*2
-  const ptr=core.blood_alloc(size,16)>>>0
-  if(!ptr) throw Error('Cannot reserve decoder memory')
-  const input=ptr, output=input+256, slot=ptr+512
-  let loads=0, hits=0
+  const weights=24576, words=weights+1, stride=words*2+2
+  let loads=0, hits=0, ptr=0, size=0, capacity=0
   try {
-    new Uint16Array(core.memory.buffer,slot,words)[weights]=0
     async function ready(reply,delay) {
       while(reply.waiting) {
         await new Promise(resolve=>setTimeout(resolve,delay))
@@ -18,23 +14,40 @@ export async function decodeText(core,post,progress) {
       }
       return reply
     }
-    let resident=-1
     let job=await ready(await post('/join',{}),180)
-    for(let position=0;position<128;position++) {
-      if(job.position!==position || job.input.length!==64 || ![1,2].includes(job.ids.length))
-        throw Error('Unexpected decoder position')
+    let last=-1
+    const {pages,owner}=job
+    const residents=[]
+    while(!job.done) {
+      const {position}=job
+      if(!Number.isInteger(position) || position<=last || position>=128 || job.input.length!==64 ||
+         !Number.isInteger(pages) || pages<1 || pages>4 || !Number.isInteger(owner) || owner<0 || owner>=pages ||
+         job.pages!==pages || job.owner!==owner || ![1,2].includes(job.ids.length))
+        throw Error('Unexpected decoder assignment')
+      last=position
+      if(!ptr) {
+        capacity=pages===1?1:Math.ceil((4-owner)/pages)
+        size=512+stride*capacity
+        ptr=core.blood_alloc(size,16)>>>0
+        if(!ptr) throw Error('Cannot reserve decoder memory')
+        for(let i=0;i<capacity;i++) new Uint16Array(core.memory.buffer,ptr+512+i*stride,words)[weights]=0
+      }
+      const input=ptr, output=input+256
       progress(job)
       new Float32Array(core.memory.buffer,input,64).set(job.input)
       const values=[]
       for(const id of job.ids) {
         if(!Number.isInteger(id) || id<0 || id>=4) throw Error('Invalid expert')
-        const cold=job.file && id!==resident
+        if(id%pages!==owner) throw Error('Wrong expert owner')
+        const index=pages===1?0:Math.floor(id/pages)
+        const slot=ptr+512+index*stride
+        const cold=job.file && id!==residents[index]
         if(cold) {
           const bytes=await post('/shard',{key:job.key,position,id})
           if(!(bytes instanceof Uint8Array) || bytes.length!==weights*2) throw Error('Invalid expert payload')
           new Uint8Array(core.memory.buffer,slot,bytes.length).set(bytes)
           new Uint16Array(core.memory.buffer,slot,words)[weights]=id+1
-          resident=id
+          residents[index]=id
         }
         const status=core.text_slot(slot,words,id,input,64,output,64)
         if(job.file && status!==2) throw Error('Missing checkpoint weights')
@@ -44,10 +57,10 @@ export async function decodeText(core,post,progress) {
         values.push(Array.from(new Float32Array(core.memory.buffer,output,64)))
       }
       job=await ready(await post('/result',{key:job.key,position,values}),20)
-      if(job.done && job.commits===1) return {...job,localSlot:{weightBytes:weights*2,loads,hits}}
     }
-    throw Error('Decoder context exhausted')
-  } finally {core.blood_free(ptr,size)}
+    if(job.commits!==1) throw Error('Incomplete generation')
+    return {...job,localSlot:{weightBytes:capacity*weights*2,loads,hits}}
+  } finally {if(ptr) core.blood_free(ptr,size)}
 }
 
 export function residentShard(core,fetchBytes) {

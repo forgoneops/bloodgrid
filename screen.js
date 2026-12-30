@@ -67,14 +67,16 @@ async function generateText() {
   const t=performance.now();
   el('title').textContent='Writing together.';
   el('tag').textContent='CHARACTER MODEL · TOP 2';
-  el('devices').textContent=textPages===2?'1 / 2':'1';
-  el('status').textContent=textPages===2?'Start the other page within 30 seconds.':'Keep this page visible while it computes.';
+  el('devices').textContent=textPages>1?'Joining':'1';
+  el('status').textContent=textPages>1?`Start all ${textPages} pages within 30 seconds.`:'Keep this page visible while it computes.';
   const result=await textRun(core,post,job=>{
     if(document.hidden) throw Error('Paused. Return in seven seconds to restart.');
-    if(!job.position) {el('devices').textContent=textPages;el('status').textContent='Keep this page visible while it computes.'}
+    el('devices').textContent=textPages;
+    el('status').textContent=`Page ${job.owner+1} of ${textPages} · Computing expert ${job.ids.join(' + ')}`;
     el('hint').textContent=prefix+job.completion+'▏';
     el('blocks').textContent=2*job.position;
   });
+  el('devices').textContent=textPages;
   el('title').textContent='Sentence ready.';
   el('hint').textContent=prefix+result.completion;
   el('time').textContent=Math.round(performance.now()-t)+' ms';
@@ -162,7 +164,7 @@ start.onclick=async()=>{
       textPages=mode.pages;
       el('tag').textContent='CHARACTER MODEL · TOP 2';
       el('title').textContent='Finish the line.';
-      el('hint').textContent=textPages===2?`“${prefix}…” Open this link on two screens. Each computes one expert per character.`:`“${prefix}…” This page computes two experts per character. The station chooses the next character.`;
+      el('hint').textContent=textPages>1?`“${prefix}…” Open this link on ${textPages} screens. Each keeps its own experts.`:`“${prefix}…” This page computes two experts per character. The station chooses the next character.`;
       el('status').textContent=mode.file?'Local checkpoint. Only assigned expert weights are sent.':'A tiny model fitted on six example lines. Keep this page visible.';
       start.textContent='Generate text';
       start.disabled=false;

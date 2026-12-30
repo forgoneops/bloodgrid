@@ -49,7 +49,7 @@ priv struct TextFetch { key: str, position: u64, id: u64 }
 @derive(std.Json)
 priv struct TextReply { key: str, position: u64, values: Vec<Vec<f32>> }
 @derive(std.Json)
-priv struct TextJob { file: bool, key: str, position: u64, input: Vec<f32>, ids: Vec<u64>, completion: str }
+priv struct TextJob { pages: u64, owner: u64, file: bool, key: str, position: u64, input: Vec<f32>, ids: Vec<u64>, completion: str }
 @derive(std.Json)
 priv struct TextResult {
     done: bool, completion: str, stop: str, cache_positions: u64,
@@ -67,15 +67,29 @@ priv fn text_state(move model: Decoder, move fit: Fitted, file: bool) -> TextRun
         deadline: 0, output: Vec.new<u8>(), calls: Vec.filled<u64>(4, 0), recovered: 0 }
 }
 
+// Index by router rank, never by arrival order. Both ranks may share an owner.
+priv fn assigned(run: TextRun, slot: u64) -> Vec<u64> {
+    let ranks = Vec.new<u64>()
+    if !run.pending.is_empty() {
+        let rank: u64 = 0
+        while rank < 2 {
+            if run.pending[0].ids[rank]%run.keys.len() == slot && run.parts[rank].is_empty() {
+                ranks.push(rank)
+            }
+            rank = rank+1
+        }
+    }
+    ranks
+}
+
 priv fn text_job(run: TextRun, slot: u64) -> str fails { std.Malformed } {
     let key = run.keys[slot].clone()
-    if run.pending.is_empty() || !run.parts[slot].is_empty() {
+    let ids = Vec.new<u64>()
+    for rank in assigned(run, slot) { ids.push(run.pending[0].ids[rank]) }
+    if ids.is_empty() {
         return "{\"waiting\":true,\"key\":\"$key\"}"
     }
-    let ids = Vec.new<u64>()
-    ids.push(run.pending[0].ids[slot])
-    if run.keys.len() == 1 { ids.push(run.pending[0].ids[1]) }
-    let job = TextJob { file: run.file, key, position: run.ctx.keys.len()-1, input: run.pending[0].input.clone(),
+    let job = TextJob { pages: run.keys.len(), owner: slot, file: run.file, key, position: run.ctx.keys.len()-1, input: run.pending[0].input.clone(),
         ids: move ids, completion: std.text.from_utf8_slice(run.output)? }
     std.json.encode(job)
 }
@@ -115,8 +129,13 @@ priv fn text_api(fd: std.os.Fd, path: str, body: str, pages: i32, mut run: TextR
         let request = std.json.decode<TextFetch>(body)?
         let slot: u64 = 0
         while slot < run.keys.len() && request.key != run.keys[slot] { slot = slot+1 }
-        if slot < run.keys.len() && request.position == run.ctx.keys.len()-1 && run.parts[slot].is_empty() &&
-            (run.pending[0].ids[slot] == request.id || (pages == 1 && run.pending[0].ids[1] == request.id)) {
+        let allowed = false
+        if slot < run.keys.len() && request.position == run.ctx.keys.len()-1 {
+            for rank in assigned(run, slot) {
+                if run.pending[0].ids[rank] == request.id { allowed = true }
+            }
+        }
+        if allowed {
             let bytes = std.bytes.Bytes.new()
             let i = 5+request.id*3
             while i < 8+request.id*3 {
@@ -142,13 +161,14 @@ priv fn text_api(fd: std.os.Fd, path: str, body: str, pages: i32, mut run: TextR
     let pos = run.ctx.keys.len()
     let slot: u64 = 0
     while slot < run.keys.len() && reply.key != run.keys[slot] { slot = slot+1 }
-    if slot == run.keys.len() || reply.position != pos-1 || !run.parts[slot].is_empty() {
+    let ranks = assigned(run, slot)
+    if ranks.is_empty() || reply.position != pos-1 {
         return http_send(fd, "409 Expired", "application/json", "{}")?
     }
-    require_valid(reply.values.len() == 3-run.keys.len())?
+    require_valid(reply.values.len() == ranks.len())?
     let i: u64 = 0
     while i < reply.values.len() {
-        let index = slot+i
+        let index = ranks[i]
         let reference = project_step(run.model, run.pending[0].ids[index], run.pending[0].input, false)?
         if reply.values[i] == reference { run.parts[index] = reply.values[i].clone() }
         else { run.parts[index] = move reference; run.recovered = run.recovered+1 }

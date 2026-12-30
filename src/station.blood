@@ -3,7 +3,7 @@ namespace matrix
 // One active round, fixed number of page slots. Only small job descriptors
 // cross the wire. The station streams one bank at a time during verification.
 priv struct Room {
-    pages: i32, paired: i32, state: Vec<i32>, tickets: Vec<str>, used: Vec<bool>,
+    moe: bool, demo: Demo, pages: i32, paired: i32, state: Vec<i32>, tickets: Vec<str>, used: Vec<bool>,
     previous: Vec<str>, report: str, expires: u64, run: u64, seed: i32,
 }
 @derive(std.Json)
@@ -28,6 +28,15 @@ priv fn answer(fd: std.os.Fd, data: str) needs { std.sys.Net } fails { std.sys.I
 }
 
 priv fn complete_room(mut room: Room) fails { std.Malformed } {
+    if room.moe {
+        room.report = finish_layer(mut room.demo, room.tickets.len(), room.run)?
+    } else { finish_banks(mut room)? }
+    room.previous = std.mem.take(mut room.tickets)
+    room.used.clear()
+    room.expires = 0
+}
+
+priv fn finish_banks(mut room: Room) fails { std.Malformed } {
     let scratch = Vec.filled<i32>(262144, 0)
     require_valid(round_finish(mut room.state, mut scratch) == 1)?
     let state = room.state.view_of()
@@ -48,14 +57,11 @@ priv fn complete_room(mut room: Room) fails { std.Malformed } {
     let results = std.json.encode(values)
     let vector = std.json.encode(output)
     room.report = "{\"run\":${room.run},\"seed\":${room.seed},\"mode\":\"$mode\",\"correct\":$correct,\"participants\":${room.tickets.len()},\"commits\":1,\"remote\":${state[0]-state[3]},\"recovered\":${state[3]},\"mismatches\":${state[4]},\"local_evaluations\":${state[5]},\"result\":$results,\"output\":$vector}"
-    room.previous = std.mem.take(mut room.tickets)
-    room.used.clear()
-    room.expires = 0
 }
 
 priv fn api_call(fd: std.os.Fd, path: str, body: str, mut room: Room)
     needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    if path == "/mode" { return answer(fd, "{\"moe\":false}")? }
+    if path == "/mode" { return answer(fd, "{\"moe\":${room.moe}}")? }
     let now = std.perf.now_ns()
     if room.expires != 0 && now >= room.expires { complete_room(mut room)? }
     if path == "/join" {
@@ -64,12 +70,14 @@ priv fn api_call(fd: std.os.Fd, path: str, body: str, mut room: Room)
         if room.tickets.is_empty() {
             room.run = room.run + 1
             room.seed = (now % 65536).to_i32()
-            require_valid(round_open(mut room.state, room.pages, room.seed, room.paired) > 0)?
+            if room.moe {
+                require_valid(layer_open(mut room.demo.jobs, room.pages) == 1)?
+            } else { require_valid(round_open(mut room.state, room.pages, room.seed, room.paired) > 0)? }
             room.expires = now + 3500000000
         }
         let page = room.tickets.len().to_i32()
-        let mode = if room.state[1] == 1 { "paired" } else { "strict" }
-        let blocks = ""
+        let mode = if room.moe { "moe" } else if room.state[1] == 1 { "paired" } else { "strict" }
+        let blocks = if room.moe { layer_blocks(room.demo, page) } else { "" }
         let i: u64 = 0
         while i < room.state[0].to_u64() {
             let k = 6 + 8*i
@@ -90,24 +98,28 @@ priv fn api_call(fd: std.os.Fd, path: str, body: str, mut room: Room)
         if room.tickets.contains(ticket.key) { return answer(fd, pending)? }
     }
     if path == "/result" {
-        let reply = std.json.decode<Reply>(body)?
+        let ticket = std.json.decode<Ticket>(body)?
         let page: u64 = 0
         while page < room.tickets.len() {
-            if room.tickets[page] == reply.key && !room.used[page] {
-                require_valid(reply.values.len() == 4)?
-                let next = room.state.clone()
-                let i: u64 = 0
-                let j: u64 = 0
-                while i < next[0].to_u64() {
-                    let k = 6 + 8*i
-                    if next[k] == page.to_i32() || next[k+1] == page.to_i32() {
-                        require_valid(j < 4 && round_submit(mut next, page.to_i32(), i.to_i32(), reply.values[j]) == 1)?
-                        j = j + 1
+            if room.tickets[page] == ticket.key && !room.used[page] {
+                if room.moe { accept_layer(mut room.demo, page.to_i32(), body)? }
+                else {
+                    let reply = std.json.decode<Reply>(body)?
+                    require_valid(reply.values.len() == 4)?
+                    let next = room.state.clone()
+                    let i: u64 = 0
+                    let j: u64 = 0
+                    while i < next[0].to_u64() {
+                        let k = 6 + 8*i
+                        if next[k] == page.to_i32() || next[k+1] == page.to_i32() {
+                            require_valid(j < 4 && round_submit(mut next, page.to_i32(), i.to_i32(), reply.values[j]) == 1)?
+                            j = j + 1
+                        }
+                        i = i + 1
                     }
-                    i = i + 1
+                    require_valid(j == 4)?
+                    room.state = move next
                 }
-                require_valid(j == 4)?
-                room.state = move next
                 room.used[page] = true
                 if room.used.len() == room.pages.to_u64() && !room.used.contains(false) {
                     complete_room(mut room)?
@@ -121,7 +133,7 @@ priv fn api_call(fd: std.os.Fd, path: str, body: str, mut room: Room)
     http_send(fd, "409 Expired", "application/json", "{}")?
 }
 
-priv struct Site { html: Vec<u8>, css: Vec<u8>, js: Vec<u8>, banks: Vec<u8>, wasm: Vec<u8>, auth: str }
+priv struct Site { layer: Vec<u8>, html: Vec<u8>, css: Vec<u8>, js: Vec<u8>, banks: Vec<u8>, wasm: Vec<u8>, auth: str }
 
 // One bounded HTTP/1.x request per socket, no chunked bodies or pipelining.
 priv fn request(fd: std.os.Fd, site: Site, mut room: Room)
@@ -143,6 +155,8 @@ priv fn request(fd: std.os.Fd, site: Site, mut room: Room)
         require_valid(first.len() == 3 && first[2] == "HTTP/1.1")?
         let path = first[1]
         if first[0] == "GET" {
+            if room.moe && path == "/layer.mjs" { return http_send(fd, "200 OK", "text/javascript", site.layer)? }
+            if room.moe && path == "/demo.safetensors" { return http_send(fd, "200 OK", "application/octet-stream", room.demo.file)? }
             if path == "/" { return http_send(fd, "200 OK", "text/html; charset=utf-8", site.html)? }
             if path == "/screen.css" { return http_send(fd, "200 OK", "text/css", site.css)? }
             if path == "/screen.js" { return http_send(fd, "200 OK", "text/javascript", site.js)? }
@@ -185,6 +199,7 @@ priv fn close_socket(move fd: std.os.Fd) needs { std.sys.Net } { std.sys.Net.clo
 
 priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let moe = false
     let pages: i32 = 1
     let paired: i32 = 0
     let host = "127.0.0.1"
@@ -194,6 +209,7 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
         let flag = args[i]
         i = i + 1
         if flag == "--paired" { paired = 1 }
+        else if flag == "--moe" { moe = true }
         else {
             require_valid(i < args.len())?
             if flag == "--pages" { pages = numeric(args[i], true)? }
@@ -206,10 +222,12 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
     require_valid(pages <= 8 && port <= 65535 && !host.contains(":") && host != "0.0.0.0")?
     let address = std.sys.SocketAddr.parse_ip(host, port.to_u16())?
     let secret = nonce()?
-    let site = Site { html: std.sys.Fs.read("index.html")?, css: std.sys.Fs.read("screen.css")?,
+    require_valid(!moe || paired == 0)?
+    let layer = if moe { std.sys.Fs.read("layer.mjs")? } else { Vec.new<u8>() }
+    let site = Site { layer: move layer, html: std.sys.Fs.read("index.html")?, css: std.sys.Fs.read("screen.css")?,
         js: std.sys.Fs.read("screen.js")?, wasm: std.sys.Fs.read("matrix.wasm")?,
         banks: std.sys.Fs.read("banks.mjs")?, auth: "Bearer $secret" }
-    let room = Room { pages, paired, state: Vec.filled<i32>(262, 0), tickets: Vec.new<str>(), used: Vec.new<bool>(),
+    let room = Room { moe, demo: make_demo()?, pages, paired, state: Vec.filled<i32>(262, 0), tickets: Vec.new<str>(), used: Vec.new<bool>(),
         previous: Vec.new<str>(), report: "", expires: 0, run: 0, seed: 0 }
     let listener = std.sys.Net.listen(address, std.sys.ListenOptions { backlog: 64 })?
     defer close_socket(move listener)

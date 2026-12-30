@@ -84,7 +84,7 @@ These are simulations, not device probes. All output is JSON. A successful simul
 
 ### Native HTTP station
 
-Build the native CLI above. Start in the repository root so the station can preload the five browser assets. The station itself runs in Blood. The page uses JavaScript for the DOM and HTTP, and Blood/Wasm for computation.
+Build the native CLI above. Start in the repository root so the station can preload the browser assets. The station itself runs in Blood. The page uses JavaScript for the DOM and HTTP, and Blood/Wasm for computation.
 
 ```sh
 ./matrix serve
@@ -100,8 +100,20 @@ Open the same link on both pages in Safari and keep each page visible. Tap toget
 
 - `--pages 1..8` fixes the number of slots. Use `--port 0` for an ephemeral port. Omit `--paired` to check every block independently. One slot always uses strict mode.
 - The first join starts a 3.5 s window. Each ticket can submit once. Pending pages poll `/status`; the first API call at or after expiry triggers recovery. If all slots report, the station commits immediately. Only the most recent completed report is retained. An empty slot is missing work, not an actual participant.
-- Only synthetic resident-bank rounds are served here. The station accepts bounded HTTP/1.1 requests with a fixed content length and closes each socket. It is intentionally single-threaded, not a production web server. The JavaScript station remains available for dynamic group sizes and the SafeTensors demo.
+- The default mode uses synthetic resident banks. The station accepts bounded HTTP/1.1 requests with a fixed content length and closes each socket. It is intentionally single-threaded, not a production web server. The JavaScript station remains available for dynamic group sizes.
 - `MATRIX_NATIVE=./matrix node verify.mjs` exercises the native server over loopback, including stale tickets, a wrong result and a missing page. Without that variable the suite exercises the JavaScript server.
+
+### A distributed SafeTensors layer without Node.js
+
+```sh
+./matrix serve --moe --pages 2
+```
+
+Open the printed link in two pages and join together. For a single page omit `--pages 2`. The same explicit LAN binding and trust limits apply. Keep the pages visible. `--paired` and `--moe` are mutually exclusive: each projection is checked against a local reference, not a second peer.
+
+`src/demo_layer.blood` constructs the public fixture in memory. It routes four inputs to two of four experts each, assigns the eight projections across the requested pages and returns the weighted result with the route chart. The gate projection uses F16, the up projection BF16, and the down projection F32. Missing or incorrect vectors are replaced before one commit. No model path is accepted over HTTP. Every page loads the same complete, tiny public fixture. This distributes work, not weight storage, and does not generate text.
+
+`MATRIX_NATIVE=./matrix node verify-layer.mjs` compares the served bytes with the original fixture, then checks two independent WebAssembly instances against serial FP32 output, including a dropped page and a wrong vector. Node is required for this comparison only.
 
 ### Native process recovery (Linux)
 
@@ -125,7 +137,7 @@ Use your own trusted, immutable local shards. Example for a normalized top-2 lay
 
 For one expert, omit `--top-k` and supply the specific expert prefix, such as `model.layers.0.mlp.experts.2`. The input file contains a single JSON array of numbers, not text or token IDs. Success prints a JSON object with `verdict` and `output`. Invalid input or I/O errors return nonzero without a partial vector. The native reader checks selected tensor dimensions, offsets, precision, and duplicates across shards. It is not a full file validator. It keeps file headers in memory, reopens shards for the active projections and reads up to 1 MiB per tile plus a decoded word buffer. Do not modify the files during a run.
 
-To compare native and WebAssembly execution using disposable synthetic shards, run `MATRIX_NATIVE=./matrix node verify-expert.mjs`. Node is needed for this cross-check, not for native inference. The test compares the output after rounding the JSON numbers to FP32. The native build has been exercised on Linux x86-64, not on macOS. The browser bindings, SafeTensors demo server and multi-process SafeTensors path (`expert --pipes`) still use JavaScript.
+To compare native and WebAssembly execution using disposable synthetic shards, run `MATRIX_NATIVE=./matrix node verify-expert.mjs`. Node is needed for this cross-check, not for native inference. The test compares the output after rounding the JSON numbers to FP32. The native build has been exercised on Linux x86-64, not on macOS. The browser bindings and multi-process SafeTensors path (`expert --pipes`) still use JavaScript.
 
 ## Local SafeTensors experts
 

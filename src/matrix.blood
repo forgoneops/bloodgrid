@@ -487,7 +487,11 @@ priv fn dispatch_commit(mut jobs: [i32]) -> i32 {
 // Four public demo vectors, top two of four experts. The station uses
 // the existing dispatch barrier, assigning one job per selected expert.
 @export("layer_open")
-pub fn layer_open(mut jobs: [i32], pages: i32) -> i32 {
+pub fn export_layer_open(mut jobs: [i32], pages: i32) -> i32 {
+    layer_open(mut jobs, pages)
+}
+
+priv fn layer_open(mut jobs: [i32], pages: i32) -> i32 {
     if pages < 1 || pages > 8 || dispatch_open(mut jobs, 8) != 1 { return 0 }
     let i: i32 = 0
     while i < 8 {
@@ -499,7 +503,11 @@ pub fn layer_open(mut jobs: [i32], pages: i32) -> i32 {
 
 // Compact WebAssembly binding for gate F16, up BF16 and down F32.
 @export("layer_expert")
-pub fn layer_expert(gate: [u16], up: [u16], down: [u16], x: [f32], mut out: [f32]) -> i32 {
+pub fn export_layer_expert(gate: [u16], up: [u16], down: [u16], x: [f32], mut out: [f32]) -> i32 {
+    layer_expert(gate, up, down, x, mut out)
+}
+
+priv fn layer_expert(gate: [u16], up: [u16], down: [u16], x: [f32], mut out: [f32]) -> i32 {
     let left = [0.0f32, 0.0f32, 0.0f32]
     let right = [0.0f32, 0.0f32, 0.0f32]
     if x.len() != 2 || out.len() != 2 { return 0 }
@@ -512,7 +520,11 @@ pub fn layer_expert(gate: [u16], up: [u16], down: [u16], x: [f32], mut out: [f32
 // Each job uses six floats: probability, observed flag, candidate x/y,
 // reference x/y. Missing and incorrect vectors fall back as a whole.
 @export("layer_finish")
-pub fn layer_finish(mut jobs: [i32], frames: [f32], mut output: [f32]) -> i32 {
+pub fn export_layer_finish(mut jobs: [i32], frames: [f32], mut output: [f32]) -> i32 {
+    layer_finish(mut jobs, frames, mut output)
+}
+
+priv fn layer_finish(mut jobs: [i32], frames: [f32], mut output: [f32]) -> i32 {
     if jobs.len() != 99 || jobs[0] != 8 || jobs[1] != 0 { return -1 }
     if frames.len() != 48 || output.len() != 8 { return -1 }
     let i: u64 = 0

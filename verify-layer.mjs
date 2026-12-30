@@ -4,19 +4,21 @@ import assert from 'node:assert/strict'
 import {mkdtempSync,writeFileSync,rmSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {station} from './station.mjs'
+import {nativeHTTP,openStation,submit} from './verify-station.mjs'
 import {layer,vectors} from './layer.mjs'
 import {expert} from './expert.mjs'
 
-const records=[], server=station('local',r=>records.push(r),false,true)
+import {fixture} from './fixture.mjs'
+const server=await openStation(2,false,true)
 const dir=mkdtempSync(join(tmpdir(),'mx-layer-'))
 try {
-  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
-  const base='http://127.0.0.1:'+server.address().port
-  const post=(path,data)=>fetch(base+path,{method:'POST',headers:{Authorization:'Bearer local'},body:JSON.stringify(data)})
+  const {base}=server
+  const post=(path,data)=>submit(server,path,data)
   assert.deepEqual(await (await post('/mode')).json(),{moe:true})
-  assert.equal((await fetch(base+'/private.safetensors')).status,403)
+  assert.equal((await fetch(base+'/private.safetensors')).status,nativeHTTP?404:403)
   const bytes=new Uint8Array(await (await fetch(base+'/demo.safetensors')).arrayBuffer())
+  assert.deepEqual(Buffer.from(bytes),fixture())
+  assert.equal((await fetch(base+'/layer.mjs')).status,200)
   const module=await WebAssembly.compile(await (await fetch(base+'/matrix.wasm')).arrayBuffer())
   const peers=Array.from({length:2},()=>{
     const c=new WebAssembly.Instance(module).exports
@@ -41,10 +43,10 @@ try {
     const pending=post('/result',replies[0])
     if(!fault) {
       const other=await post('/result',replies[1])
-      assert.deepEqual((await other.json()).output,reference)
+      assert.deepEqual((await other.json()).output.map(Math.fround),reference.map(Math.fround))
     }
     const result=await (await pending).json()
-    assert.deepEqual(result.output,reference)
+    assert.deepEqual(result.output.map(Math.fround),reference.map(Math.fround))
     assert.equal(result.commits,1)
     assert.equal(result.recovered,fault?5:0)
     assert.equal(result.missing,fault?4:0)
@@ -52,9 +54,9 @@ try {
     assert.equal((await post('/result',replies[1])).status,409)
     console.log('PASS: exact serial parity, remote',result.remote,'recovered',result.recovered,'commits',result.commits)
   }
-  assert.equal(records.length,2)
+  if(!nativeHTTP) assert.equal(server.records.length,2)
 } finally {
-  server.close();server.closeAllConnections()
+  await server.close()
   rmSync(dir,{recursive:true,force:true})
   assert(!existsSync(dir))
 }

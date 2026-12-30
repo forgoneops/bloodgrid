@@ -121,6 +121,30 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
       console.log('HTTP decoder',result.completion,result.remote,result.recovered)
     }
   } finally {await station.close()}
+  const duo=await openStation(2,false,false,null,null,null,true)
+  try {
+    const {decodeText}=await import('./layer.mjs')
+    const bytes=await (await fetch(duo.base+'/matrix.wasm')).arrayBuffer()
+    const ids=[[],[]]
+    const results=await Promise.all([0,1].map(async slot=>{
+      const page=(await WebAssembly.instantiate(bytes,{})).instance.exports
+      page.__wasm_call_ctors()
+      return decodeText(page,async(path,data)=>{
+        if(slot===1 && data.position===12) data.values[0][63]+=1
+        const response=await submit(duo,path,data)
+        assert.equal(response.status,200)
+        if(data.position===0) assert.equal((await submit(duo,path,data)).status,409)
+        return response.json()
+      },job=>{assert.equal(job.ids.length,1); ids[slot].push(job.ids[0])})
+    }))
+    assert.deepEqual(results[0],results[1])
+    for(const field of ['completion','stop','cache_positions','expert_calls']) assert.deepEqual(results[0][field],serial[field])
+    for(const list of ids) assert.equal(list.length,serial.cache_positions)
+    assert(ids[0].every((id,i)=>id!==ids[1][i]))
+    assert.equal(results[0].recovered,1)
+    assert.equal(results[0].remote,2*serial.cache_positions-1)
+    console.log('Two-page decode',ids.map(x=>x.length),results[0])
+  } finally {await duo.close()}
   const stalled=nativePipes('stall',1)
   assert.equal(stalled.verdict,'NO-GO')
   assert.equal(stalled.reason,'Deadline exceeded')

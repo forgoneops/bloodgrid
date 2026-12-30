@@ -61,7 +61,7 @@ priv fn finish_banks(mut room: Room) fails { std.Malformed } {
 
 priv fn api_call(fd: std.os.Fd, path: str, body: str, mut room: Room)
     needs { std.sys.Fs, std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    if !room.text.is_empty() { return text_api(fd, path, body, mut room.text[0])? }
+    if !room.text.is_empty() { return text_api(fd, path, body, room.pages, mut room.text[0])? }
     if path == "/mode" { return answer(fd, "{\"moe\":${room.moe},\"sharded\":${room.moe},\"fileBacked\":${!room.demo.source.is_empty()},\"experts\":${room.demo.count},\"top_k\":${room.demo.routes.len()/4}}")? }
     let now = std.perf.now_ns()
     if room.expires != 0 && now >= room.expires { complete_room(mut room)? }
@@ -250,7 +250,7 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
             i = i + 1
         }
     }
-    require_valid(text.is_empty() || (!moe && paired == 0 && pages == 1))?
+    require_valid(text.is_empty() || (!moe && paired == 0 && pages >= 1 && pages <= 2))?
     require_valid(pages <= 8 && port <= 65535 && !host.contains(":") && host != "0.0.0.0")?
     require_valid(input == "" || path != "")?
     require_valid(path == "" || (moe && host == "127.0.0.1"))?

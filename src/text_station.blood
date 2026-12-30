@@ -27,7 +27,8 @@ pub fn text_project(words: [u16], id: i32, input: [f32], mut output: [f32]) -> i
 }
 
 priv struct TextRun {
-    model: Decoder, fit: Fitted, ctx: Context, pending: Vec<Work>, key: str,
+    model: Decoder, fit: Fitted, ctx: Context, pending: Vec<Work>, keys: Vec<str>,
+    parts: Vec<Vec<f32>>, previous: Vec<str>, report: str,
     deadline: u64, output: Vec<u8>, calls: Vec<u64>, recovered: u64,
 }
 @derive(std.Json)
@@ -44,62 +45,96 @@ priv fn new_text() -> TextRun fails { std.Malformed } {
     let model = decoder()
     let fit = fit_head(model, "The lighthouse watches the bay.\nThe station shares the work.\nThe garden catches the rain.\nA small boat crosses the bay.\nA small bird crosses the garden.\nA small light guides the boat.")?
     TextRun { model: move model, fit: move fit, ctx: fresh_context(), pending: Vec.new<Work>(),
-        key: "", deadline: 0, output: Vec.new<u8>(), calls: Vec.filled<u64>(4, 0), recovered: 0 }
+        keys: Vec.new<str>(), parts: Vec.new<Vec<f32>>(), previous: Vec.new<str>(), report: "",
+        deadline: 0, output: Vec.new<u8>(), calls: Vec.filled<u64>(4, 0), recovered: 0 }
 }
 
-priv fn next_text(mut run: TextRun, token: u64) -> str fails { std.Malformed } {
-    let position = run.ctx.keys.len()
-    let work = prepare_step(run.model, mut run.ctx, token)?
-    let job = TextJob { key: run.key.clone(), position, input: work.input.clone(), ids: work.ids.clone(),
-        completion: std.text.from_utf8_slice(run.output)? }
-    run.pending.clear()
-    run.pending.push(move work)
-    run.deadline = std.perf.now_ns()+7000000000
+priv fn text_job(run: TextRun, slot: u64) -> str fails { std.Malformed } {
+    let key = run.keys[slot].clone()
+    if run.pending.is_empty() || !run.parts[slot].is_empty() {
+        return "{\"waiting\":true,\"key\":\"$key\"}"
+    }
+    let ids = Vec.new<u64>()
+    ids.push(run.pending[0].ids[slot])
+    if run.keys.len() == 1 { ids.push(run.pending[0].ids[1]) }
+    let job = TextJob { key, position: run.ctx.keys.len()-1, input: run.pending[0].input.clone(),
+        ids: move ids, completion: std.text.from_utf8_slice(run.output)? }
     std.json.encode(job)
 }
 
-priv fn text_api(fd: std.os.Fd, path: str, body: str, mut run: TextRun)
+priv fn next_text(mut run: TextRun, token: u64, slot: u64) -> str fails { std.Malformed } {
+    let work = prepare_step(run.model, mut run.ctx, token)?
+    run.pending.push(move work)
+    run.parts.clear()
+    run.parts.push(Vec.new<f32>())
+    run.parts.push(Vec.new<f32>())
+    run.deadline = std.perf.now_ns()+7000000000
+    text_job(run, slot)?
+}
+
+priv fn text_api(fd: std.os.Fd, path: str, body: str, pages: i32, mut run: TextRun)
     needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let prompt = "The station"
-    if path == "/mode" { return answer(fd, "{\"text\":true,\"prompt\":\"$prompt\"}")? }
+    if path == "/mode" { return answer(fd, "{\"text\":true,\"pages\":$pages,\"prompt\":\"$prompt\"}")? }
     let now = std.perf.now_ns()
     if path == "/join" {
-        if now < run.deadline { return http_send(fd, "429 Busy", "application/json", "{}")? }
-        run.ctx = fresh_context()
-        run.key = nonce()?
-        run.output.clear()
-        run.recovered = 0
-        run.calls = Vec.filled<u64>(4, 0)
-        return answer(fd, next_text(mut run, char_id(prompt.byte(0))?)?)?
+        if now >= run.deadline {
+            run.keys.clear()
+            run.pending.clear()
+            run.ctx = fresh_context()
+            run.output.clear()
+            run.recovered = 0
+            run.calls = Vec.filled<u64>(4, 0)
+            run.deadline = now+30*1000000000
+        }
+        let slot = run.keys.len()
+        if slot >= pages.to_u64() { return http_send(fd, "429 Busy", "application/json", "{}")? }
+        run.keys.push(nonce()?)
+        if run.keys.len() < pages.to_u64() { return answer(fd, text_job(run, slot)?)? }
+        return answer(fd, next_text(mut run, char_id(prompt.byte(0))?, slot)?)?
+    }
+    if path == "/status" {
+        let ticket = std.json.decode<Ticket>(body)?
+        for key in run.previous { if ticket.key == key { return answer(fd, run.report)? } }
+        let j: u64 = 0
+        while now < run.deadline && j < run.keys.len() {
+            if run.keys[j] == ticket.key { return answer(fd, text_job(run, j)?)? }
+            j = j+1
+        }
     }
     if path != "/result" || now >= run.deadline || run.pending.len() != 1 {
         return http_send(fd, "409 Expired", "application/json", "{}")?
     }
     let reply = std.json.decode<TextReply>(body)?
     let pos = run.ctx.keys.len()
-    if reply.key != run.key || reply.position != pos-1 {
+    let slot: u64 = 0
+    while slot < run.keys.len() && reply.key != run.keys[slot] { slot = slot+1 }
+    if slot == run.keys.len() || reply.position != pos-1 || !run.parts[slot].is_empty() {
         return http_send(fd, "409 Expired", "application/json", "{}")?
     }
-    require_valid(reply.values.len() == 2)?
-    let parts = Vec.new<Vec<f32>>()
+    require_valid(reply.values.len() == 3-run.keys.len())?
     let i: u64 = 0
-    while i < 2 {
-        let reference = project_step(run.model, run.pending[0].ids[i], run.pending[0].input, false)?
-        if reply.values[i] == reference { parts.push(reply.values[i].clone()) }
-        else { parts.push(move reference); run.recovered = run.recovered+1 }
+    while i < reply.values.len() {
+        let index = slot+i
+        let reference = project_step(run.model, run.pending[0].ids[index], run.pending[0].input, false)?
+        if reply.values[i] == reference { run.parts[index] = reply.values[i].clone() }
+        else { run.parts[index] = move reference; run.recovered = run.recovered+1 }
         i = i+1
     }
-    let h = merge_step(mut run.pending[0], parts[0], parts[1], mut run.calls)?
+    if run.parts[0].is_empty() || run.parts[1].is_empty() { return answer(fd, text_job(run, slot)?)? }
+    let h = merge_step(mut run.pending[0], run.parts[0], run.parts[1], mut run.calls)?
     run.pending.clear()
-    if pos < prompt.len() { return answer(fd, next_text(mut run, char_id(prompt.byte(pos))?)?)? }
+    if pos < prompt.len() { return answer(fd, next_text(mut run, char_id(prompt.byte(pos))?, slot)?)? }
     let token = best_char(run.fit.head, h)
     if token != 95 {
         run.output.push((token+32).to_u8())
-        if run.output.len() < 48 { return answer(fd, next_text(mut run, token)?)? }
+        if run.output.len() < 48 { return answer(fd, next_text(mut run, token, slot)?)? }
     }
     run.deadline = 0
     let result = TextResult { done: true, completion: std.text.from_utf8_slice(run.output)?,
         stop: if token == 95 { "eos" } else { "limit" }, cache_positions: pos,
         expert_calls: run.calls.clone(), recovered: run.recovered, remote: 2*pos-run.recovered, commits: 1 }
-    answer(fd, std.json.encode(result))?
+    run.previous = std.mem.take(mut run.keys)
+    run.report = std.json.encode(result)
+    answer(fd, run.report)?
 }

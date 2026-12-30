@@ -62,15 +62,16 @@ async function post(path,data) {
     return path==='/shard'?new Uint8Array(await r.arrayBuffer()):await r.json();
   } finally {clearTimeout(timer)}
 }
-let textRun, prefix;
+let textRun, prefix, textPages;
 async function generateText() {
   const t=performance.now();
   el('title').textContent='Writing together.';
   el('tag').textContent='CHARACTER MODEL · TOP 2';
-  el('devices').textContent='1';
-  el('status').textContent='Keep this page visible while it computes.';
+  el('devices').textContent=textPages===2?'1 / 2':'1';
+  el('status').textContent=textPages===2?'Start the other page within 30 seconds.':'Keep this page visible while it computes.';
   const result=await textRun(core,post,job=>{
     if(document.hidden) throw Error('Paused. Return in seven seconds to restart.');
+    if(!job.position) {el('devices').textContent=textPages;el('status').textContent='Keep this page visible while it computes.'}
     el('hint').textContent=prefix+job.completion+'▏';
     el('blocks').textContent=2*job.position;
   });
@@ -158,9 +159,10 @@ start.onclick=async()=>{
     if(mode.text) {
       textRun=(await import('./layer.mjs')).decodeText;
       prefix=mode.prompt;
+      textPages=mode.pages;
       el('tag').textContent='CHARACTER MODEL · TOP 2';
       el('title').textContent='Finish the line.';
-      el('hint').textContent=`“${prefix}…” This page computes two experts per character. The station chooses the next character.`;
+      el('hint').textContent=textPages===2?`“${prefix}…” Open this link on two screens. Each computes one expert per character.`:`“${prefix}…” This page computes two experts per character. The station chooses the next character.`;
       el('status').textContent='A tiny model fitted on six example lines. Keep this page visible.';
       start.textContent='Generate text';
       start.disabled=false;

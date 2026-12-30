@@ -10,9 +10,16 @@ export async function decodeText(core,post,progress) {
   const input=ptr+words*2, output=input+256
   try {
     if(!core.text_weights(ptr,words)) throw Error('Decoder initialization failed')
-    let job=await post('/join',{})
+    async function ready(reply,delay) {
+      while(reply.waiting) {
+        await new Promise(resolve=>setTimeout(resolve,delay))
+        reply=await post('/status',{key:reply.key})
+      }
+      return reply
+    }
+    let job=await ready(await post('/join',{}),180)
     for(let position=0;position<128;position++) {
-      if(job.position!==position || job.input.length!==64 || job.ids.length!==2)
+      if(job.position!==position || job.input.length!==64 || ![1,2].includes(job.ids.length))
         throw Error('Unexpected decoder position')
       progress(job)
       new Float32Array(core.memory.buffer,input,64).set(job.input)
@@ -20,7 +27,7 @@ export async function decodeText(core,post,progress) {
         if(!core.text_project(ptr,words,id,input,64,output,64)) throw Error('Projection failed')
         return Array.from(new Float32Array(core.memory.buffer,output,64))
       })
-      job=await post('/result',{key:job.key,position,values})
+      job=await ready(await post('/result',{key:job.key,position,values}),20)
       if(job.done && job.commits===1) return job
     }
     throw Error('Decoder context exhausted')

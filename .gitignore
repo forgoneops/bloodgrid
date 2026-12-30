@@ -1,6 +1,10 @@
 # Local model inputs and activations
 *.safetensors
 *.gguf
+*.bin
+*.pt
+*.model
+Stories260K-local-result.json
 vector.json
 private/
 /matrix

@@ -231,9 +231,27 @@ start.onclick=async()=>{
 (async()=>{
   try {
     if(!/^[a-f0-9]{32}$/.test(secret)) throw Error('Open the full private link printed by the station.');
-    const bytes=await (await fetch('/matrix.wasm')).arrayBuffer();
-    core=(await WebAssembly.instantiate(bytes,{})).instance.exports;
-    core.__wasm_call_ctors();
+    if(!window.WebAssembly || !window.fetch || !window.AbortController)
+      throw Error('This page needs WebAssembly, Fetch and AbortController. Try an updated browser.');
+    phase('busy','Checking');
+    el('status').textContent='Checking this browser before joining…';
+    const ctrl=new AbortController();
+    const timer=setTimeout(()=>ctrl.abort(),7000);
+    let bytes;
+    try {
+      const response=await fetch('/matrix.wasm',{signal:ctrl.signal});
+      if(!response.ok) throw Error();
+      bytes=await response.arrayBuffer();
+    } catch {
+      throw Error('Could not load the module. Check Wi-Fi and reopen the station link.');
+    } finally {clearTimeout(timer)}
+    try {
+      core=(await WebAssembly.instantiate(bytes,{})).instance.exports;
+      core.__wasm_call_ctors();
+      if(core.project(0,7,0,256)!==-830) throw Error();
+    } catch {
+      throw Error('The Blood module failed its calculation check. Reload or try a newer browser.');
+    }
     const mode=await post('/mode',{});
     if(mode.dense) {
       denseMode=mode;
@@ -281,11 +299,19 @@ start.onclick=async()=>{
       el('title').textContent='Run one layer.';
       el('hint').textContent=`Four inputs. ${mode.experts||4} experts. ${mode.top_k||2} selected per input.`;
     } else cache=banks(core);
-    if(core.project(0,7,0,256)!==-830) throw Error('This browser failed its calculation check.');
     start.disabled=false;start.textContent='Join this round';
     el('status').textContent=mode.fileBacked?'This station shares selected weights from a local file.':mode.moe?'Public test weights only. No local files are shared.':'Uses 4 MiB for experts. Tap together to join.';
-  } catch(e) {phase('error','Offline');start.textContent='Not connected';el('status').textContent=e.message}
-  finally {if(!start.disabled) phase('ready','Ready')}
+  } catch(e) {
+    phase('error','Not ready');
+    el('title').textContent='Could not start.';
+    el('hint').textContent='This page has not joined a round.';
+    el('status').textContent=e.name==='AbortError'||e.name==='TypeError'?'Check the station and Wi-Fi, then retry.':e.message;
+    start.textContent='Retry connection';
+    start.onclick=()=>location.reload();
+    start.disabled=false;
+    return;
+  }
+  finally {if(!start.disabled && document.body.dataset.mode!=='error') phase('ready','Ready')}
 })();
 
 // Scythed WebGL2 Ambient Shader: 35mm obsidian film-grain + pointer-reactive crimson halo (pauses when hidden / reduced-motion safe)

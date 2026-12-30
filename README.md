@@ -20,9 +20,11 @@
   <img src="docs/scythed-ui.png" width="100%" alt="CAESAR MATRIX Scythed WebGL2 UI: obsidian-crimson 35mm film-grain backdrop, asymmetric 45-degree chamfered panels, and live Wasm expert topology">
 </p>
 
-Run a tiny sparse computation across browser tabs, then close one and see which work the station recovers. The same Blood module runs on the station, in child processes and in the browser. The browser does not need an app, a login or a connection to a cloud service.
+Run a Blood station and let browser pages hold weights and compute parts of a model. Start with a [browser demo](#run-the-safetensors-browser-demo), [join by QR](#scan-a-native-station-invitation), or [reproduce the trained Stories260K result](docs/VERIFICATION.md).
 
-**Scope:** browser rounds use generated inputs and coefficients. A separate [local command](#local-safetensors-experts) can run one bias-free expert or a routed expert layer from your own SafeTensors files. The [native dense decoder](#native-dense-decoder) is separate from the browser MoE demo. Neither extends system RAM or benchmarks phones. By default the coordinator computes a reference for every block. Verification costs work; this is not a speedup claim.
+**Verified on loopback:** native Blood and two Node/Wasm clients produced the same 200 token IDs. The decoded text matched the upstream Stories260K reference. This is dense inference, not a trained MoE or a physical phone test. The browser MoE demo uses generated data. [Local experts](#local-safetensors-experts) can use your own SafeTensors files.
+
+This shares work at the application level, not system RAM. Strict verification repeats the computation on the station. No speedup is claimed.
 
 <img src="docs/phone.png" width="290" alt="The phone layout with four copper strands and the Join this round button">
 
@@ -75,7 +77,7 @@ Blood renders the invitation locally without a QR service. The code **and** firs
 3. Tap together on up to eight pages within 1.5 seconds. Each receives four projections. Keep Safari visible and the phone unlocked. Locking a phone or switching apps may interrupt work. Missing or incorrect blocks use the station copy after a 3.5 second deadline or when everyone replies. A late ticket cannot change a committed result.
 4. Check `participants`, `remote`, `recovered`, `correct` and `commits` on the computer. These are pages, not verified hardware identities. A recovered result does not mean all devices finished. A single page can also run the entire exercise.
 
-This path targets foreground Safari with WebAssembly, Fetch and AbortController. It uses no jailbreak, signed native binary, GPU, shared memory or background service. Physical iPhone compatibility is unverified. Older WebKit builds may reject the module. Use the startup check rather than assuming a model is supported. See [WebKit on Wasm](https://webkit.org/blog/7691/webassembly/) and [power use](https://webkit.org/blog/8970/how-web-content-can-affect-power-usage/).
+This path targets foreground Safari with WebAssembly, Fetch and AbortController. It uses no jailbreak, signed native binary, GPU, shared memory or background service. Physical iPhone compatibility is unverified. Older WebKit builds may reject the module. Before joining any mode, the page checks browser APIs and runs a known calculation in Blood/Wasm. If startup fails, check the invitation and Wi-Fi, then use **Retry connection**. A successful check does not guarantee enough memory for a particular model. See [WebKit on Wasm](https://webkit.org/blog/7691/webassembly/) and [power use](https://webkit.org/blog/8970/how-web-content-can-affect-power-usage/).
 
 **Leave this round** stops local participation. Hiding the tab also requests cancellation. In native `--text` and `--dense` sessions, once the page has its ticket it sends a best-effort `/leave` request. An acknowledged departure frees a waiting slot, or retires the running ticket and enables an idle peer to claim pending work on its next poll without the stall delay. The last departure expires the round. Already accepted work is not undone; remaining projections are fully checked. Returning never automatically rejoins.
 
@@ -142,7 +144,7 @@ The [upstream greedy test](https://github.com/karpathy/llama2.c/blob/master/test
 ./matrix serve --dense stories260K.bin tok512.bin --bos --steps 200 --pages 2
 ```
 
-Compare the decoded JSON `completion` to upstream `expected_stdout` without adding a terminal newline. This is a candidate compatibility check, not a claim that the trained pair has passed. Matrix also stops on EOS, whereas the upstream generation loop breaks on BOS. The local BOS smoke used synthetic weights, 200 native steps and a separate five-step two-page loopback run.
+Compare the decoded JSON `completion` to upstream `expected_stdout` without adding a terminal newline. The [verified pair and repeatable check](docs/VERIFICATION.md) use the exact input hashes listed there. Matrix also stops on EOS, whereas the upstream generation loop breaks on BOS. The local BOS smoke used synthetic weights, 200 native steps and a separate five-step two-page loopback run.
 
 The supported subset uses a seven-int little-endian header, positive vocabulary size (tied classifier), F32 tensors and both legacy rotary tables present. The decoder computes interleaved RoPE with base 10000, RMSNorm, causal multi-head or grouped-query attention with a per-layer KV cache, residuals and dense SwiGLU. The tokenizer uses the legacy score-based merge format, BOS 1, EOS 2, a dummy leading space and byte fallback at ID 3. Use the original matching tokenizer; no Unicode normalization is applied. GGUF, quantized weights, untied classifiers and modern versioned formats are not supported.
 

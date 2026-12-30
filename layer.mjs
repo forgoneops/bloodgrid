@@ -3,10 +3,10 @@
 export const vectors=[[2,-1],[1,2],[-2,1],[-1,-2]]
 // One foreground page, one live allocation. Tickets authorize a round;
 // they never identify weights. A missing revision forces a cold load.
-// Dense layers stay resident for this generation only. The station owns KV.
+// Reuse the oldest loaded buffer after a handoff. The station owns KV.
 export async function decodeDense(core,post,progress) {
   const layers=new Map()
-  let last=-1, bytes=0, calls=0
+  let last=-1, bytes=0, calls=0, loads=0, capacity=0
   try {
     let job=await post('/join',{})
     while(!job.done) {
@@ -20,15 +20,28 @@ export async function decodeDense(core,post,progress) {
          d<1 || d>1024 || h<1 || h>8192 || 12*d*h>16777216) throw Error('Invalid layer assignment')
       last=serial
       progress(job)
+      if(!capacity) capacity=job.slots
+      if(!Number.isInteger(capacity) || capacity<1 || capacity>32 || job.slots!==capacity)
+        throw Error('Invalid layer budget')
       const matrix=4*d*h,size=3*matrix+8*(d+h)
       if(!layers.has(layer)) {
         const data=await post('/shard',{key,serial})
         if(data.length!==3*matrix) throw Error('Incomplete layer')
-        const ptr=core.blood_alloc(size,16)>>>0
-        if(!ptr) throw Error('Insufficient memory for this layer')
-        layers.set(layer,{ptr,size,d,h})
-        new Uint8Array(core.memory.buffer,ptr,data.length).set(data)
-        bytes+=data.length
+        let entry
+        if(layers.size===capacity) {
+          const oldest=layers.keys().next().value
+          entry=layers.get(oldest)
+          if(entry.d!==d || entry.h!==h) throw Error('Layer shape changed')
+          layers.delete(oldest)
+        } else {
+          const ptr=core.blood_alloc(size,16)>>>0
+          if(!ptr) throw Error('Insufficient memory for this layer')
+          entry={ptr,size,d,h}
+          bytes+=data.length
+        }
+        layers.set(layer,entry)
+        new Uint8Array(core.memory.buffer,entry.ptr,data.length).set(data)
+        loads++
       }
       const entry=layers.get(layer)
       if(entry.d!==d || entry.h!==h) throw Error('Layer shape changed')
@@ -42,7 +55,7 @@ export async function decodeDense(core,post,progress) {
       job=await post('/result',{key,serial,values})
     }
     if(job.commits!==1) throw Error('Incomplete generation')
-    return {...job,localSlot:{weightBytes:bytes,loads:layers.size,hits:calls-layers.size}}
+    return {...job,localSlot:{weightBytes:bytes,loads,hits:calls-loads,evictions:loads-layers.size}}
   } finally {for(const {ptr,size} of layers.values()) core.blood_free(ptr,size)}
 }
 

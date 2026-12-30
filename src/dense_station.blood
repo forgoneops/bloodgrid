@@ -4,20 +4,21 @@ namespace matrix
 @derive(std.Json)
 priv struct DenseMode { sampled: bool, dense: bool, prompt: str, pages: u64, steps: u64, layers: u64 }
 @derive(std.Json)
-priv struct DenseJob { key: str, serial: u64, layer: u64, width: u64, input: Vec<f32>, completion: str }
+priv struct DenseJob { slots: u64, takeovers: u64, key: str, serial: u64, layer: u64, width: u64, input: Vec<f32>, completion: str }
 @derive(std.Json)
 priv struct DenseFetch { key: str, serial: u64 }
 @derive(std.Json)
 priv struct DenseReply { key: str, serial: u64, values: Vec<f32> }
 @derive(std.Json)
-priv struct DenseResult { resident_bytes: u64, verification_bytes: u64, shard_bytes: u64, unchecked: u64, done: bool, commits: u64, generated: Vec<u64>, completion: str, stop: str, checks: u64, recovered: u64 }
+priv struct DenseResult { takeovers: u64, resident_bytes: u64, verification_bytes: u64, shard_bytes: u64, unchecked: u64, done: bool, commits: u64, generated: Vec<u64>, completion: str, stop: str, checks: u64, recovered: u64 }
 priv struct DenseRun {
+    owners: Vec<u64>, retired: Vec<bool>, rescue_at: u64,
     path: str, size: u64, audit: Vec<u8>,
     mode: DenseMode, m: Tiny, lex: Lex, ids: Vec<u64>, cache: Vec<Context>, x: Vec<f32>, input: Vec<f32>,
     serial: u64, deadline: u64, token: u64, tickets: Vec<str>, previous: Vec<str>, report: str, result: DenseResult,
 }
 priv fn dense_result() -> DenseResult {
-    DenseResult { resident_bytes: 0, verification_bytes: 0, shard_bytes: 0, unchecked: 0, done: false, commits: 0, generated: Vec.new<u64>(), completion: "", stop: "limit", checks: 0, recovered: 0 }
+    DenseResult { takeovers: 0, resident_bytes: 0, verification_bytes: 0, shard_bytes: 0, unchecked: 0, done: false, commits: 0, generated: Vec.new<u64>(), completion: "", stop: "limit", checks: 0, recovered: 0 }
 }
 priv fn dense_open(path: str, tokenizer: str, prompt: str, steps: u64, pages: u64, sampled: bool) -> DenseRun
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
@@ -47,20 +48,22 @@ priv fn dense_open(path: str, tokenizer: str, prompt: str, steps: u64, pages: u6
     let ids = tiny_encode(lex,prompt)?
     require_valid(ids.len()+steps-1 <= m.context)?
     let mode = DenseMode { sampled, dense: true, prompt: prompt.clone(), pages, steps, layers: m.layers }
-    DenseRun { path: path.clone(), size, audit: Vec.new<u8>(), mode: move mode, m: move m, lex: move lex, ids: move ids, cache: Vec.new<Context>(),
+    DenseRun { owners: Vec.new<u64>(), retired: Vec.new<bool>(), rescue_at: 0, path: path.clone(), size, audit: Vec.new<u8>(), mode: move mode, m: move m, lex: move lex, ids: move ids, cache: Vec.new<Context>(),
         x: Vec.new<f32>(), input: Vec.new<f32>(), serial: 0, deadline: 0, token: 1, tickets: Vec.new<str>(),
         previous: Vec.new<str>(), report: "", result: dense_result() }
 }
 priv fn dense_next(mut r: DenseRun) fails { std.Malformed } {
     r.input = tiny_prepare(r.m, mut r.cache, mut r.x, r.token, r.serial%r.m.layers)?
+    r.rescue_at = std.perf.now_ns()+1500*1000000
     r.deadline = std.perf.now_ns()+7*1000000000
 }
 priv fn dense_job(r: DenseRun, key: str) -> str {
     let layer = r.serial%r.m.layers
-    if r.tickets.len() < r.mode.pages || r.tickets[layer%r.mode.pages] != key {
+    if r.tickets.len() < r.mode.pages || r.tickets[r.owners[layer]] != key {
         return "{\"waiting\":true,\"key\":\"$key\"}"
     }
-    std.json.encode(DenseJob { key: key.clone(), serial: r.serial, layer, width: r.m.h,
+    let slots = 1+(r.m.layers-1-r.owners[layer])/r.mode.pages
+    std.json.encode(DenseJob { slots, takeovers: r.result.takeovers, key: key.clone(), serial: r.serial, layer, width: r.m.h,
         input: r.input.clone(), completion: r.result.completion.clone() })
 }
 // Read only the assigned gate/up/down ranges. Never retain a full FFN bank.
@@ -126,7 +129,11 @@ priv fn dense_accept(mut r: DenseRun, values: [f32]) needs { std.sys.Fs } fails 
                 r.result.done = true
                 r.result.commits = 1
                 r.report = std.json.encode(r.result)
-                r.previous = std.mem.take(mut r.tickets)
+                r.previous.clear()
+                for slot in 0..r.tickets.len() {
+                    if !r.retired[slot] { r.previous.push(r.tickets[slot].clone()) }
+                }
+                r.tickets.clear()
                 r.deadline = 0
                 return
             }
@@ -141,6 +148,9 @@ priv fn dense_api(fd: std.os.Fd, path: str, body: str, mut r: DenseRun)
     if path == "/join" {
         if now >= r.deadline {
             r.tickets.clear()
+            r.retired = Vec.filled<bool>(r.mode.pages,false)
+            r.owners.clear()
+            for i in 0..r.m.layers { r.owners.push(i%r.mode.pages) }
             r.cache.clear()
             while r.cache.len() < r.m.layers { r.cache.push(fresh_context()) }
             r.result = dense_result()
@@ -162,11 +172,30 @@ priv fn dense_api(fd: std.os.Fd, path: str, body: str, mut r: DenseRun)
     if path == "/status" {
         let ticket = std.json.decode<Ticket>(body)?
         if r.previous.contains(ticket.key) { return answer(fd,r.report)? }
-        if now < r.deadline && r.tickets.contains(ticket.key) { return answer(fd,dense_job(r,ticket.key))? }
+        if now < r.deadline {
+            for slot in 0..r.tickets.len() {
+                if r.tickets[slot] == ticket.key && !r.retired[slot] {
+                    if r.tickets.len() == r.mode.pages && now >= r.rescue_at {
+                        let old = r.owners[r.serial%r.m.layers]
+                        if old != slot {
+                            // Transfer the pending activation, not the KV transition.
+                            r.retired[old] = true
+                            for i in 0..r.m.layers {
+                                if r.owners[i] == old { r.owners[i] = slot }
+                            }
+                            r.result.takeovers = r.result.takeovers+1
+                            r.audit.clear()
+                            r.rescue_at = now+1500*1000000
+                        }
+                    }
+                    return answer(fd,dense_job(r,ticket.key))?
+                }
+            }
+        }
     }
     if now < r.deadline && r.tickets.len() == r.mode.pages {
         let layer = r.serial%r.m.layers
-        let owner = layer%r.mode.pages
+        let owner = r.owners[layer]
         if path == "/shard" {
             let request = std.json.decode<DenseFetch>(body)?
             if request.key == r.tickets[owner] && request.serial == r.serial {

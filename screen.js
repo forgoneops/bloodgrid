@@ -82,12 +82,13 @@ async function generateText() {
   el('time').textContent=Math.round(performance.now()-t)+' ms';
   if(denseMode) {
     const total=result.checks+result.unchecked;
+    el('devices').textContent=textPages-result.takeovers;
     el('tag').textContent=result.unchecked?'DENSE · SAMPLED':'DENSE · FULL VERIFICATION';
     el('title').textContent=result.stop==='limit'?'Token limit reached.':'Text ready.';
     el('blocks').textContent=`${total-result.recovered} / ${total}`;
-    el('values').textContent=`This page: ${result.localSlot.loads} layers, ${result.localSlot.weightBytes} weight bytes, ${result.localSlot.hits} reuses. Station: ${result.resident_bytes} resident weight bytes, ${result.verification_bytes} verification bytes read, ${result.shard_bytes} layer bytes served.`;
+    el('values').textContent=`This page: ${result.localSlot.loads} loads, ${result.localSlot.evictions} evictions, ${result.localSlot.weightBytes} weight bytes, ${result.localSlot.hits} reuses. Station: ${result.resident_bytes} resident weight bytes, ${result.verification_bytes} verification bytes read, ${result.shard_bytes} layer bytes served.`;
     el('details').hidden=false;
-    el('status').textContent=`Station checked ${result.checks} of ${total} layer results and replaced ${result.recovered}.`;
+    el('status').textContent=`Station checked ${result.checks} of ${total} layer results and replaced ${result.recovered}.${result.takeovers?` Page handoffs: ${result.takeovers}.`: ''}`;
     document.body.dataset.mode='done';
     return;
   }

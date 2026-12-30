@@ -3,6 +3,49 @@
 export const vectors=[[2,-1],[1,2],[-2,1],[-1,-2]]
 // One foreground page, one live allocation. Tickets authorize a round;
 // they never identify weights. A missing revision forces a cold load.
+// Dense layers stay resident for this generation only. The station owns KV.
+export async function decodeDense(core,post,progress) {
+  const layers=new Map()
+  let last=-1, bytes=0, calls=0
+  try {
+    let job=await post('/join',{})
+    while(!job.done) {
+      if(job.waiting) {
+        await new Promise(resolve=>setTimeout(resolve,last<0?60:12))
+        job=await post('/status',{key:job.key})
+        continue
+      }
+      const {key,serial,layer,width:h,input}=job,d=input.length
+      if(![serial,layer,h,d].every(Number.isInteger) || serial<=last || layer<0 || layer>=32 ||
+         d<1 || d>1024 || h<1 || h>8192 || 12*d*h>16777216) throw Error('Invalid layer assignment')
+      last=serial
+      progress(job)
+      const matrix=4*d*h,size=3*matrix+8*(d+h)
+      if(!layers.has(layer)) {
+        const data=await post('/shard',{key,serial})
+        if(data.length!==3*matrix) throw Error('Incomplete layer')
+        const ptr=core.blood_alloc(size,16)>>>0
+        if(!ptr) throw Error('Insufficient memory for this layer')
+        layers.set(layer,{ptr,size,d,h})
+        new Uint8Array(core.memory.buffer,ptr,data.length).set(data)
+        bytes+=data.length
+      }
+      const entry=layers.get(layer)
+      if(entry.d!==d || entry.h!==h) throw Error('Layer shape changed')
+      const p=entry.ptr,x=p+3*matrix,y=x+4*d,g=y+4*d,up=g+4*h
+      new Float32Array(core.memory.buffer,x,d).set(input)
+      if(!core.expert_rows(p,matrix/2,0,x,d,g,h) || !core.expert_rows(p+matrix,matrix/2,0,x,d,up,h) ||
+         !core.expert_activate(g,h,up,h) || !core.expert_rows(p+2*matrix,matrix/2,0,g,h,y,d))
+        throw Error('Layer calculation failed')
+      const values=Array.from(new Float32Array(core.memory.buffer,y,d))
+      calls++
+      job=await post('/result',{key,serial,values})
+    }
+    if(job.commits!==1) throw Error('Incomplete generation')
+    return {...job,localSlot:{weightBytes:bytes,loads:layers.size,hits:calls-layers.size}}
+  } finally {for(const {ptr,size} of layers.values()) core.blood_free(ptr,size)}
+}
+
 export async function decodeText(core,post,progress) {
   const weights=24576, words=weights+1, stride=words*2+2
   let loads=0, hits=0, ptr=0, size=0, capacity=0

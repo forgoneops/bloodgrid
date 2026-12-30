@@ -1,0 +1,131 @@
+namespace matrix
+
+// One outstanding feed-forward job. A serial number binds layer and position.
+@derive(std.Json)
+priv struct DenseMode { dense: bool, prompt: str, pages: u64, steps: u64, layers: u64 }
+@derive(std.Json)
+priv struct DenseJob { key: str, serial: u64, layer: u64, width: u64, input: Vec<f32>, completion: str }
+@derive(std.Json)
+priv struct DenseFetch { key: str, serial: u64 }
+@derive(std.Json)
+priv struct DenseReply { key: str, serial: u64, values: Vec<f32> }
+@derive(std.Json)
+priv struct DenseResult { done: bool, commits: u64, generated: Vec<u64>, completion: str, stop: str, checks: u64, recovered: u64 }
+priv struct DenseRun {
+    mode: DenseMode, m: Tiny, lex: Lex, ids: Vec<u64>, cache: Vec<Context>, x: Vec<f32>, input: Vec<f32>,
+    serial: u64, deadline: u64, token: u64, tickets: Vec<str>, previous: Vec<str>, report: str, result: DenseResult,
+}
+priv fn dense_result() -> DenseResult {
+    DenseResult { done: false, commits: 0, generated: Vec.new<u64>(), completion: "", stop: "limit", checks: 0, recovered: 0 }
+}
+priv fn dense_open(path: str, tokenizer: str, prompt: str, steps: u64, pages: u64) -> DenseRun
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let m = tiny_model(tiny_read(path,134217728)?)?
+    require_valid(pages <= m.layers && m.d <= 1024 && 12*m.h*m.d <= 16777216)?
+    let lex = tiny_lex(tiny_read(tokenizer,8388608)?,m.vocab)?
+    let ids = tiny_encode(lex,prompt)?
+    require_valid(ids.len()+steps-1 <= m.context)?
+    let mode = DenseMode { dense: true, prompt: prompt.clone(), pages, steps, layers: m.layers }
+    DenseRun { mode: move mode, m: move m, lex: move lex, ids: move ids, cache: Vec.new<Context>(),
+        x: Vec.new<f32>(), input: Vec.new<f32>(), serial: 0, deadline: 0, token: 1, tickets: Vec.new<str>(),
+        previous: Vec.new<str>(), report: "", result: dense_result() }
+}
+priv fn dense_next(mut r: DenseRun) fails { std.Malformed } {
+    r.input = tiny_prepare(r.m, mut r.cache, mut r.x, r.token, r.serial%r.m.layers)?
+    r.deadline = std.perf.now_ns()+7*1000000000
+}
+priv fn dense_job(r: DenseRun, key: str) -> str {
+    let layer = r.serial%r.m.layers
+    if r.tickets.len() < r.mode.pages || r.tickets[layer%r.mode.pages] != key {
+        return "{\"waiting\":true,\"key\":\"$key\"}"
+    }
+    std.json.encode(DenseJob { key: key.clone(), serial: r.serial, layer, width: r.m.h,
+        input: r.input.clone(), completion: r.result.completion.clone() })
+}
+priv fn dense_accept(mut r: DenseRun, values: [f32]) fails { std.Malformed } {
+    let reference = tiny_ffn(r.m,r.serial%r.m.layers,r.input)?
+    if values == reference.view_of() {
+        require_valid(expert_add(mut r.x,values,1.0) == 1)?
+    } else {
+        require_valid(expert_add(mut r.x,reference,1.0) == 1)?
+        r.result.recovered = r.result.recovered+1
+    }
+    r.serial = r.serial+1
+    r.result.checks = r.serial
+    if r.serial%r.m.layers == 0 {
+        let pos = r.serial/r.m.layers
+        if pos < r.ids.len() { r.token = r.ids[pos] }
+        else {
+            let scores = tiny_scores(r.m,r.x)?
+            r.token = 0
+            let i: u64 = 1
+            while i < scores.len() {
+                if scores[i] > scores[r.token] { r.token = i }
+                i = i+1
+            }
+            r.result.generated.push(r.token)
+            if r.token == 1 || r.token == 2 { r.result.stop = "eos" }
+            else { r.result.completion.push(r.lex.pieces[r.token]) }
+            if r.result.stop == "eos" || r.result.generated.len() == r.mode.steps {
+                r.result.done = true
+                r.result.commits = 1
+                r.report = std.json.encode(r.result)
+                r.previous = std.mem.take(mut r.tickets)
+                r.deadline = 0
+                return
+            }
+        }
+    }
+    dense_next(mut r)?
+}
+priv fn dense_api(fd: std.os.Fd, path: str, body: str, mut r: DenseRun)
+    needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if path == "/mode" { return answer(fd,std.json.encode(r.mode))? }
+    let now = std.perf.now_ns()
+    if path == "/join" {
+        if now >= r.deadline {
+            r.tickets.clear()
+            r.cache.clear()
+            while r.cache.len() < r.m.layers { r.cache.push(fresh_context()) }
+            r.result = dense_result()
+            r.token = r.ids[0]
+            r.serial = 0
+            r.deadline = now+30*1000000000
+        }
+        if r.tickets.len() >= r.mode.pages { return http_send(fd,"429 Busy","application/json","{}")? }
+        let key = nonce()?
+        r.tickets.push(key.clone())
+        if r.tickets.len() == r.mode.pages { dense_next(mut r)? }
+        return answer(fd,dense_job(r,key))?
+    }
+    if path == "/status" {
+        let ticket = std.json.decode<Ticket>(body)?
+        if r.previous.contains(ticket.key) { return answer(fd,r.report)? }
+        if now < r.deadline && r.tickets.contains(ticket.key) { return answer(fd,dense_job(r,ticket.key))? }
+    }
+    if now < r.deadline && r.tickets.len() == r.mode.pages {
+        let layer = r.serial%r.m.layers
+        let owner = layer%r.mode.pages
+        if path == "/shard" {
+            let request = std.json.decode<DenseFetch>(body)?
+            if request.key == r.tickets[owner] && request.serial == r.serial {
+                let bytes = std.bytes.Bytes.new()
+                let stride = r.m.d*r.m.h
+                for block in [layer,layer+2*r.m.layers,layer+r.m.layers] {
+                    let start = ffn_base(r.m)+block*stride
+                    for value in r.m.w[start..start+stride] { bytes.push_u32_le(value.to_bits()) }
+                }
+                return http_send(fd,"200 OK","application/octet-stream",bytes.view_of())?
+            }
+        }
+        if path == "/result" {
+            let reply = std.json.decode<DenseReply>(body)?
+            if reply.key == r.tickets[owner] && reply.serial == r.serial {
+                dense_accept(mut r,reply.values)?
+                if r.result.done { return answer(fd,r.report)? }
+                return answer(fd,dense_job(r,reply.key))?
+            }
+        }
+    }
+    http_send(fd,"409 Expired","application/json","{}")?
+}

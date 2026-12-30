@@ -96,6 +96,18 @@ JSON includes `prompt_ids`, greedy `generated` IDs, winning raw `logits` per ste
 
 The initial numerical check used a synthetic two-layer, two-query-head, one-KV-head fixture against an independent full-prefix NumPy calculation. It checks tokenization and arithmetic, not compatibility with any particular trained checkpoint or language quality.
 
+### Split dense feed-forward layers across local pages
+
+```sh
+./matrix serve --dense MODEL.bin TOKENIZER.bin --public-prompt 'Once upon a time' --steps 12 --pages 2
+```
+
+Open the printed link on both foreground pages and start within 30 seconds. This native station is restricted to `127.0.0.1`. Only use non-sensitive files and prompts. Each joined page can read its assigned feed-forward weights and activations. The command accepts the same tied F32 v0 format as `matrix llama`, with additional limits: 1–8 pages, no more pages than layers, model dimension at most 1024, and at most 16 MiB per gate/up/down triple.
+
+The Blood station owns BPE, attention, the per-layer KV cache, residuals and greedy selection. It assigns layer `i` to page `i % pages` in join order, for both prompt processing and generation. Each page loads its triples on first use and runs the existing Blood/Wasm SwiGLU kernels. The station checks every result against its own computation and replaces disagreements. A ticket and serial bind each result to a single layer and position. An expired seven-second job requires restarting the round. Character-mode takeover and sampling are not available here.
+
+This splits dense FFN work, not MoE routing. Layers still run sequentially, and the station retains the whole model. The first loopback check used two Wasm clients in Node and synthetic weights, not a trained checkpoint or Safari. It demonstrated one download and six reuses per client, one corrected projection, replay rejection and identical greedy token IDs. It did not establish a speedup or useful language output.
+
 ### Local character generation
 
 ```sh

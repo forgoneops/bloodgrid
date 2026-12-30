@@ -3,7 +3,7 @@ namespace matrix
 // One active round, fixed number of page slots. Only small job descriptors
 // cross the wire. The station streams one bank at a time during verification.
 priv struct Room {
-    text: Vec<TextRun>, revision: str, moe: bool, demo: Demo, pages: i32, paired: i32, state: Vec<i32>, tickets: Vec<str>, used: Vec<bool>,
+    dense: Vec<DenseRun>, text: Vec<TextRun>, revision: str, moe: bool, demo: Demo, pages: i32, paired: i32, state: Vec<i32>, tickets: Vec<str>, used: Vec<bool>,
     previous: Vec<str>, report: str, expires: u64, run: u64, seed: i32,
 }
 @derive(std.Json)
@@ -61,6 +61,7 @@ priv fn finish_banks(mut room: Room) fails { std.Malformed } {
 
 priv fn api_call(fd: std.os.Fd, path: str, body: str, mut room: Room)
     needs { std.sys.Fs, std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !room.dense.is_empty() { return dense_api(fd, path, body, mut room.dense[0])? }
     if !room.text.is_empty() { return text_api(fd, path, body, room.pages, mut room.text[0])? }
     if path == "/mode" { return answer(fd, "{\"moe\":${room.moe},\"sharded\":${room.moe},\"fileBacked\":${!room.demo.source.is_empty()},\"experts\":${room.demo.count},\"top_k\":${room.demo.routes.len()/4}}")? }
     let now = std.perf.now_ns()
@@ -169,7 +170,7 @@ priv fn request(fd: std.os.Fd, site: Site, mut room: Room)
         require_valid(first.len() == 3 && first[2] == "HTTP/1.1")?
         let path = first[1]
         if first[0] == "GET" {
-            if (room.moe || !room.text.is_empty()) && path == "/layer.mjs" { return http_send(fd, "200 OK", "text/javascript", site.layer)? }
+            if (room.moe || !room.text.is_empty() || !room.dense.is_empty()) && path == "/layer.mjs" { return http_send(fd, "200 OK", "text/javascript", site.layer)? }
             if path == "/" { return http_send(fd, "200 OK", "text/html; charset=utf-8", site.html)? }
             if path == "/screen.css" { return http_send(fd, "200 OK", "text/css", site.css)? }
             if path == "/screen.js" { return http_send(fd, "200 OK", "text/javascript", site.js)? }
@@ -216,6 +217,9 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
     let path = ""
     let top: i32 = 0
     let text = Vec.new<TextRun>()
+    let dense = Vec.new<DenseRun>()
+    let model_path = ""
+    let tokenizer = ""
     let enabled = false
     let sampled = false
     let checkpoint = ""
@@ -242,6 +246,12 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
                 require_valid(top == 0)?
                 top = numeric(args[i], true)?
                 require_valid(top <= 8)?
+            }
+            else if flag == "--dense" {
+                require_valid(model_path == "" && args[i] != "" && i+1 < args.len())?
+                model_path = args[i].clone()
+                i = i+1
+                tokenizer = args[i].clone()
             }
             else if flag == "--public-prompt" {
                 require_valid(prompt == "" && args[i] != "")?
@@ -270,8 +280,14 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
         }
     }
     require_valid(checkpoint == "" || (enabled && host == "127.0.0.1"))?
-    require_valid(prompt == "" || (enabled && host == "127.0.0.1"))?
-    require_valid(enabled || (!sampled && steps == 0))?
+    if model_path != "" {
+        require_valid(!enabled && !sampled && !moe && paired == 0 && host == "127.0.0.1")?
+        require_valid(pages >= 1 && pages <= 8 && prompt != "" && steps > 0 && steps <= 128)?
+        dense.push(dense_open(model_path, tokenizer, prompt, steps, pages.to_u64())?)
+    } else {
+        require_valid(prompt == "" || (enabled && host == "127.0.0.1"))?
+        require_valid(enabled || (!sampled && steps == 0))?
+    }
     if enabled {
         if prompt == "" { prompt = "The station" }
         if steps == 0 { steps = 48 }
@@ -291,11 +307,11 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
     let address = std.sys.SocketAddr.parse_ip(host, port.to_u16())?
     let secret = nonce()?
     require_valid(!moe || paired == 0)?
-    let layer = if moe || !text.is_empty() { std.sys.Fs.read("layer.mjs")? } else { Vec.new<u8>() }
+    let layer = if moe || !text.is_empty() || !dense.is_empty() { std.sys.Fs.read("layer.mjs")? } else { Vec.new<u8>() }
     let site = Site { layer: move layer, html: std.sys.Fs.read("index.html")?, css: std.sys.Fs.read("screen.css")?,
         js: std.sys.Fs.read("screen.js")?, wasm: std.sys.Fs.read("matrix.wasm")?,
         banks: std.sys.Fs.read("banks.mjs")?, auth: "Bearer $secret" }
-    let room = Room { text: move text, revision, moe, demo: make_demo(path, input, pages, top)?, pages, paired, state: Vec.filled<i32>(262, 0), tickets: Vec.new<str>(), used: Vec.new<bool>(),
+    let room = Room { dense: move dense, text: move text, revision, moe, demo: make_demo(path, input, pages, top)?, pages, paired, state: Vec.filled<i32>(262, 0), tickets: Vec.new<str>(), used: Vec.new<bool>(),
         previous: Vec.new<str>(), report: "", expires: 0, run: 0, seed: 0 }
     let listener = std.sys.Net.listen(address, std.sys.ListenOptions { backlog: 64 })?
     defer close_socket(move listener)

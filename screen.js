@@ -62,24 +62,34 @@ async function post(path,data) {
     return path==='/shard'?new Uint8Array(await r.arrayBuffer()):await r.json();
   } finally {clearTimeout(timer)}
 }
-let textRun, prefix, textPages;
+let textRun, prefix, textPages, denseMode;
 async function generateText() {
   const t=performance.now();
   el('title').textContent='Writing together.';
-  el('tag').textContent='CHARACTER MODEL · TOP 2';
+  el('tag').textContent=denseMode?'DENSE · LOCAL':'CHARACTER MODEL · TOP 2';
   el('devices').textContent=textPages>1?'Joining':'1';
   el('status').textContent=textPages>1?`Start all ${textPages} pages within 30 seconds.`:'Keep this page visible while it computes.';
   const result=await textRun(core,post,job=>{
     if(document.hidden) throw Error('Paused. Return in seven seconds to restart.');
     el('devices').textContent=textPages;
-    el('status').textContent=`Page ${job.owner+1} of ${textPages} · Computing expert ${job.ids.join(' + ')}`;
+    el('status').textContent=denseMode?`Computing layer ${job.layer+1} of ${denseMode.layers}`:`Page ${job.owner+1} of ${textPages} · Computing expert ${job.ids.join(' + ')}`;
     el('hint').textContent=prefix+job.completion+'▏';
-    el('blocks').textContent=2*job.position;
+    el('blocks').textContent=denseMode?job.serial:2*job.position;
   });
   el('devices').textContent=textPages;
   el('title').textContent=result.stop==='limit'?'Character limit reached.':'Text ready.';
   el('hint').textContent=prefix+result.completion;
   el('time').textContent=Math.round(performance.now()-t)+' ms';
+  if(denseMode) {
+    el('tag').textContent='DENSE · FULL VERIFICATION';
+    el('title').textContent=result.stop==='limit'?'Token limit reached.':'Text ready.';
+    el('blocks').textContent=`${result.checks-result.recovered} / ${result.checks}`;
+    el('values').textContent=`This page: ${result.localSlot.loads} layers, ${result.localSlot.weightBytes} weight bytes, ${result.localSlot.hits} reuses.`;
+    el('details').hidden=false;
+    el('status').textContent=`Station checked ${result.checks} layer results and replaced ${result.recovered}.`;
+    document.body.dataset.mode='done';
+    return;
+  }
   el('blocks').textContent=result.remote+' / '+(result.remote+result.recovered);
   el('values').textContent=`${result.cache_positions} positions. Expert calls: ${result.expert_calls.join(', ')}. This page: ${result.localSlot.weightBytes/1024} KiB of weights, ${result.localSlot.loads} loads, ${result.localSlot.hits} reuses.`;
   el('details').hidden=false;
@@ -164,6 +174,20 @@ start.onclick=async()=>{
     core=(await WebAssembly.instantiate(bytes,{})).instance.exports;
     core.__wasm_call_ctors();
     const mode=await post('/mode',{});
+    if(mode.dense) {
+      denseMode=mode;
+      textRun=(await import('./layer.mjs')).decodeDense;
+      prefix=mode.prompt;
+      textPages=mode.pages;
+      el('tag').textContent='DENSE · LOCAL';
+      el('title').textContent='Complete the prompt.';
+      el('hint').style.overflowWrap='anywhere';
+      el('hint').textContent=prefix;
+      el('status').textContent=`${mode.layers} layers on ${mode.pages} foreground pages. Start all pages within 30 seconds.`;
+      start.textContent=`Generate up to ${mode.steps} tokens`;
+      start.disabled=false;
+      return;
+    }
     if(mode.text) {
       textRun=(await import('./layer.mjs')).decodeText;
       prefix=mode.prompt;

@@ -167,9 +167,11 @@ priv fn tiny_attention(m: Tiny, ctx: Context, q: [f32]) -> Vec<f32> {
     }
     out
 }
-priv fn tiny_forward(m: Tiny, mut cache: Vec<Context>, token: u64, predict: bool) -> Vec<f32> fails { std.Malformed } {
+priv fn ffn_base(m: Tiny) -> u64 {
+    m.vocab*m.d+m.layers*(2*m.d+2*m.d*m.d+2*m.kv*m.d)
+}
+priv fn tiny_prepare(m: Tiny, mut cache: Vec<Context>, mut x: Vec<f32>, token: u64, i: u64) -> Vec<f32> fails { std.Malformed } {
     let d = m.d
-    let h = m.h
     let l = m.layers
     let a = m.vocab*d
     let q0 = a+l*d
@@ -177,30 +179,43 @@ priv fn tiny_forward(m: Tiny, mut cache: Vec<Context>, token: u64, predict: bool
     let v0 = k0+l*m.kv*d
     let o0 = v0+l*m.kv*d
     let f = o0+l*d*d
-    let g = f+l*d
+    if i == 0 {
+        x.clear()
+        while x.len() < d { x.push(m.w[token*d+x.len()]) }
+    }
+    let norm = tiny_norm(m.w,a+i*d,x)
+    let q = tiny_mat(m.w,q0+i*d*d,norm,d)?
+    let k = tiny_mat(m.w,k0+i*m.kv*d,norm,m.kv)?
+    let pos = cache[i].keys.len()
+    rotate_pairs(mut q,d/m.heads,pos)
+    rotate_pairs(mut k,d/m.heads,pos)
+    cache[i].keys.push(move k)
+    cache[i].values.push(tiny_mat(m.w,v0+i*m.kv*d,norm,m.kv)?)
+    let att = tiny_attention(m,cache[i],q)
+    require_valid(expert_add(mut x,tiny_mat(m.w,o0+i*d*d,att,d)?,1.0) == 1)?
+    tiny_norm(m.w,f+i*d,x)
+}
+priv fn tiny_ffn(m: Tiny, i: u64, input: [f32]) -> Vec<f32> fails { std.Malformed } {
+    let g = ffn_base(m)
+    let stride = m.h*m.d
+    let gate = tiny_mat(m.w,g+i*stride,input,m.h)?
+    let up = tiny_mat(m.w,g+(2*m.layers+i)*stride,input,m.h)?
+    require_valid(expert_activate(mut gate,up) == 1)?
+    tiny_mat(m.w,g+(m.layers+i)*stride,gate,m.d)?
+}
+priv fn tiny_scores(m: Tiny, x: [f32]) -> Vec<f32> fails { std.Malformed } {
+    tiny_mat(m.w,0,tiny_norm(m.w,ffn_base(m)+3*m.layers*m.h*m.d,x),m.vocab)?
+}
+priv fn tiny_forward(m: Tiny, mut cache: Vec<Context>, token: u64, predict: bool) -> Vec<f32> fails { std.Malformed } {
     let x = Vec.new<f32>()
-    while x.len() < d { x.push(m.w[token*d+x.len()]) }
     let i: u64 = 0
-    while i < l {
-        let norm = tiny_norm(m.w,a+i*d,x)
-        let q = tiny_mat(m.w,q0+i*d*d,norm,d)?
-        let k = tiny_mat(m.w,k0+i*m.kv*d,norm,m.kv)?
-        let pos = cache[i].keys.len()
-        rotate_pairs(mut q,d/m.heads,pos)
-        rotate_pairs(mut k,d/m.heads,pos)
-        cache[i].keys.push(move k)
-        cache[i].values.push(tiny_mat(m.w,v0+i*m.kv*d,norm,m.kv)?)
-        let att = tiny_attention(m,cache[i],q)
-        require_valid(expert_add(mut x,tiny_mat(m.w,o0+i*d*d,att,d)?,1.0) == 1)?
-        let input = tiny_norm(m.w,f+i*d,x)
-        let gate = tiny_mat(m.w,g+i*h*d,input,h)?
-        let up = tiny_mat(m.w,g+(2*l+i)*h*d,input,h)?
-        require_valid(expert_activate(mut gate,up) == 1)?
-        require_valid(expert_add(mut x,tiny_mat(m.w,g+(l+i)*h*d,gate,d)?,1.0) == 1)?
+    while i < m.layers {
+        let input = tiny_prepare(m, mut cache, mut x, token, i)?
+        require_valid(expert_add(mut x,tiny_ffn(m,i,input)?,1.0) == 1)?
         i = i+1
     }
     if !predict { return Vec.new<f32>() }
-    tiny_mat(m.w,0,tiny_norm(m.w,g+3*l*h*d,x),m.vocab)?
+    tiny_scores(m,x)?
 }
 
 priv fn llama(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.Malformed, std.sys.IoError, std.Overflow } {

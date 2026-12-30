@@ -225,3 +225,100 @@ pub fn round_finish(mut state: [i32], mut scratch: [i32]) -> i32 {
     state[2] = 1
     1
 }
+
+// A bias-free expert consumes row-major tiles. The host supplies aligned
+// little-endian words; no expansion of an entire matrix is necessary.
+// format: 0 = F32, 1 = F16, 2 = BF16. Reject malformed or nonfinite work.
+@export("expert_rows")
+pub fn expert_rows(raw: [u16], format: i32, input: [f32], mut output: [f32]) -> i32 {
+    if format < 0 || format > 2 || input.len() == 0 || output.len() == 0 { return 0 }
+    let stride: u64 = if format == 0 { 2 } else { 1 }
+    if raw.len() != input.len() * output.len() * stride { return 0 }
+    let at: u64 = 0
+    let row: u64 = 0
+    while row < output.len() {
+        let sum: f32 = 0.0
+        for x in input {
+            let bits = raw[at]
+            let weight = if format == 0 {
+                std.f32.from_bits(bits.to_u32() | (raw[at+1].to_u32() << 16))
+            } else if format == 1 {
+                std.f16.to_f32(std.f16.from_bits(bits))
+            } else {
+                std.f32.from_bits(bits.to_u32() << 16)
+            }
+            sum = sum + weight * x
+            at = at + stride
+        }
+        if !std.f32.is_finite(sum) { return 0 }
+        output[row] = sum
+        row = row + 1
+    }
+    1
+}
+
+@export("expert_activate")
+pub fn expert_activate(mut gate_values: [f32], up: [f32]) -> i32 {
+    if gate_values.len() == 0 || gate_values.len() != up.len() { return 0 }
+    let i: u64 = 0
+    while i < up.len() {
+        let x = gate_values[i]
+        let silu = if x < 0.0 {
+            let e = std.f32.exp(x)
+            x * e / (1.0 + e)
+        } else {
+            x / (1.0 + std.f32.exp(-x))
+        }
+        let activation = silu * up[i]
+        if !std.f32.is_finite(activation) { return 0 }
+        gate_values[i] = activation
+        i = i + 1
+    }
+    1
+}
+
+// Normalized top-k softmax. Equal scores prefer the lower expert index.
+@export("router_topk")
+pub fn router_topk(scores: [f32], mut probs: [f32], k: i32) -> i32 {
+    if scores.len() != probs.len() || scores.len() > 1024 || k < 1 || k > 32 { return 0 }
+    let i: u64 = 0
+    while i < scores.len() {
+        if !std.f32.is_finite(scores[i]) { return 0 }
+        probs[i] = -1.0
+        i = i + 1
+    }
+    let rank: i32 = 0
+    let peak: f32 = 0.0
+    let sum: f32 = 0.0
+    while rank < k {
+        let best = scores.len()
+        i = 0
+        while i < scores.len() {
+            if probs[i] < 0.0 && (best == scores.len() || scores[i] > scores[best]) { best = i }
+            i = i + 1
+        }
+        if best == scores.len() { return 0 }
+        if rank == 0 { peak = scores[best] }
+        probs[best] = std.f32.exp(scores[best] - peak)
+        sum = sum + probs[best]
+        rank = rank + 1
+    }
+    i = 0
+    while i < probs.len() {
+        probs[i] = if probs[i] < 0.0 { 0.0 } else { probs[i] / sum }
+        i = i + 1
+    }
+    1
+}
+
+@export("expert_add")
+pub fn expert_add(mut acc: [f32], vector: [f32], weight: f32) -> i32 {
+    if acc.len() != vector.len() || weight < 0.0 || weight > 1.0 { return 0 }
+    let i: u64 = 0
+    while i < vector.len() {
+        acc[i] = acc[i] + weight * vector[i]
+        if !std.f32.is_finite(acc[i]) { return 0 }
+        i = i + 1
+    }
+    1
+}

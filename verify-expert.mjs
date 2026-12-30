@@ -1,0 +1,82 @@
+// No downloads or pretrained data. Create a pair of disposable SafeTensors
+// shards with hand-encoded half values and compare to an independent oracle.
+import assert from 'node:assert/strict'
+import {mkdtempSync,writeFileSync,rmSync,existsSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {spawnSync} from 'node:child_process'
+const dir=mkdtempSync(join(tmpdir(),'matrix-expert-'))
+const file=n=>join(dir,n)
+const prefix='model.layers.0.mlp.experts.2'
+function shard(name,entries) {
+  let pos=0
+  const header={}, buffers=[]
+  for(const [key,dtype,shape,data] of entries) {
+    const bytes=Buffer.from(data.buffer,data.byteOffset,data.byteLength)
+    header[key.endsWith(".weight")?key:`${prefix}.${key}_proj.weight`]={dtype,shape,data_offsets:[pos,pos+bytes.length]}
+    buffers.push(bytes)
+    pos+=bytes.length
+  }
+  const json=JSON.stringify(header), meta=Buffer.from(json.padEnd(Math.ceil(json.length/8)*8))
+  const len=Buffer.alloc(8)
+  len.writeBigUInt64LE(BigInt(meta.length))
+  writeFileSync(file(name),Buffer.concat([len,meta,...buffers]))
+}
+function run(status,extra=[]) {
+  const p=spawnSync(process.execPath,['matrix.mjs','expert','--weights',file('a.safetensors'),
+    '--weights',file('b.safetensors'),'--prefix',prefix,'--input',file('x.json'),'--json',...extra],
+    {encoding:'utf8',timeout:8000})
+  assert.equal(p.status,status,p.stderr)
+  if(status) {assert.equal(p.stdout,''); return p.stderr}
+  return JSON.parse(p.stdout)
+}
+try {
+  const gate=['gate','F16',[3,2],new Uint16Array([0x3c00,0x3800,0xbc00,0x4000,0,0x3c00])]
+  const up=['up','BF16',[3,2],new Uint16Array([0x4000,0,0x3f80,0xbf80,0xbf00,0x3f80])]
+  const down=['down','F32',[2,3],new Float32Array([1,2,-1,-1,0.5,3])]
+  shard('a.safetensors',[gate,up]); shard('b.safetensors',[down])
+  writeFileSync(file('x.json'),'[2,-1]')
+  const silu=x=>x/(1+Math.exp(-x))
+  const a=4*silu(1.5),b=3*silu(-4),c=-2*silu(-1)
+  const want=[a+2*b-c,-a+0.5*b+3*c]
+  const first=run(0)
+  assert.equal(first.output.length,2)
+  assert(first.output.every((x,i)=>Math.abs(x-want[i])<0.000002))
+  console.log('Mixed F16/BF16/F32',first.output,'reference',want)
+  assert.match(run(2,['--weights',file('a.safetensors')]),/Duplicate/)
+  writeFileSync(file('x.json'),'[1]')
+  assert.match(run(2),/finite vector/)
+  writeFileSync(file('x.json'),'[2,-1]')
+  // Routing scores [0, -1, 2]. Omit expert 1 entirely. Expert 0 has
+  // the opposite output of expert 2, making normalization observable.
+  const router=[prefix+'.gate.weight','F32',[3,2],new Float32Array([0,0,0,1,1,0])]
+  const projections=(id,sign)=>[gate,up,down].map(([key,type,shape,data])=>[
+    `${prefix}.experts.${id}.${key}_proj.weight`,type,shape,key==='down'?data.map(x=>x*sign):data])
+  shard('a.safetensors',[router,...projections(0,-1)])
+  shard('b.safetensors',projections(2,1))
+  const routed=run(0,['--top-k','2'])
+  assert.deepEqual(routed.selected.map(x=>x.id),[0,2])
+  const scale=(Math.exp(2)-1)/(Math.exp(2)+1)
+  assert(routed.output.every((x,i)=>Math.abs(x-want[i]*scale)<0.000002))
+  console.log('Top 2 of 3',routed.selected.map(x=>x.weight),routed.output,'reference',want.map(x=>x*scale))
+  assert.match(run(2,['--top-k','3']),/Missing/)
+  assert.match(run(2,['--top-k','4']),/Invalid expert count/)
+  shard('a.safetensors',[gate,up])
+  down[3][0]=NaN
+  shard('b.safetensors',[down]); assert.match(run(2),/non-finite/)
+  writeFileSync(file('b.safetensors'),Buffer.alloc(8,255))
+  assert.match(run(2),/header size/)
+  // Matrix larger than one tile, with nonzero values on both sides of the cut.
+  const width=513, weights=new Float32Array(width*width)
+  weights[0]=1; weights[weights.length-1]=-1
+  shard('a.safetensors',[['gate','F32',[width,width],weights],['up','F32',[width,width],weights]])
+  shard('b.safetensors',[['down','F32',[width,width],weights]])
+  writeFileSync(file('x.json'),JSON.stringify(Array(width).fill(1)))
+  const tiled=run(0)
+  assert(Math.abs(tiled.output[0]-silu(1))<1e-6 && Math.abs(tiled.output.at(-1)-silu(-1))<1e-6)
+  assert(tiled.output.slice(1,-1).every(v=>v===0))
+  console.log('PASS: tile boundary, invalid header, nonfinite, input length, duplicate projection')
+} finally {
+  rmSync(dir,{recursive:true,force:true})
+  assert(!existsSync(dir))
+}

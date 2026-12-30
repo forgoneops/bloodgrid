@@ -2,7 +2,7 @@
 
 Run a tiny sparse computation across browser tabs, then close one and see which work the station recovers. The same Blood module runs on the station, in child processes and in the browser. The browser does not need an app, a login or a connection to a cloud service.
 
-**Scope:** a fault-tolerance lab with generated inputs and coefficients. It does not extend system RAM, run a trained language model or benchmark phones. By default the coordinator computes a reference for every block. Verification costs work; this is not a speedup claim.
+**Scope:** browser rounds use generated inputs and coefficients. A separate [local command](#local-safetensors-experts) can run one bias-free expert or a routed expert layer from your own SafeTensors files. It does not extend system RAM, run a trained language model or benchmark phones. By default the coordinator computes a reference for every block. Verification costs work; this is not a speedup claim.
 
 <img src="docs/phone.png" width="290" alt="The phone layout with four copper strands and the Join this round button">
 
@@ -48,6 +48,28 @@ Open the printed link on two or more pages and join the same round. On a private
 In strict mode each participating page retains four 1 MiB banks in WebAssembly memory. Blood fills them from deterministic bank IDs, reusing them while the page keeps the same seat. Eight seats have 32 distinct banks, not 32 MiB of shared system RAM. This measures coefficient storage, not total browser memory or a guarantee against OS eviction. A round activates a subset of those banks. A new random seed changes the inputs each round. Only the assignments, input integers and results travel over HTTP.
 
 The station uses one reusable 1 MiB scratch bank to regenerate the reference sequentially. `reference_ms` measures finalization, including any local projections. It is included in `elapsed_ms`, which runs from dispatch until commit. Paired mode uses the same page buffer size, loading requested banks on demand. `verify.mjs` mutates a real coefficient buffer and checks that the result changes, then tests eight independent Wasm instances. No trained weights are included.
+
+## Local SafeTensors experts
+
+Try the deterministic file-based test without a model:
+
+```sh
+node verify-expert.mjs
+```
+
+This creates and removes two small synthetic shards, checks mixed precision and a normalized top-2 router against independent arithmetic, and rejects invalid inputs. To use your own trusted local files, supply a JSON array containing one finite hidden-state vector, already normalized as required by the layer. Replace the paths and prefix below with your tensor names.
+
+```sh
+# Single expert: prefix identifies an individual bias-free MLP.
+node matrix.mjs expert --weights weights.safetensors --prefix model.layers.0.mlp.experts.2 --input vector.json
+
+# Routed layer: prefix identifies the parent MLP. Repeat --weights for each shard.
+node matrix.mjs expert --weights part1.safetensors --weights part2.safetensors --prefix model.layers.0.mlp --top-k 2 --input vector.json --json
+```
+
+Blood reads FP32, FP16 or BF16 scalar values in row-major tiles, accumulates in FP32 and evaluates `down(SiLU(gate(x)) * up(x))`. The three suffixes are `gate_proj.weight`, `up_proj.weight` and `down_proj.weight`. With `--top-k`, Blood scores `<prefix>.gate.weight`, chooses the highest logits (lower index wins ties), normalizes over the selected experts only and sums their outputs. The loader reads projection data only for nonzero routes under `<prefix>.experts.<index>`. The JSON includes `selected`, `output`, tile and vector workspace bytes (not process RSS), and elapsed time including projection reads, excluding header and input parsing.
+
+Limits: up to 16 local shards, 16 MiB per header, 65536 per matrix dimension, 1024 router rows and 32 selected experts. This is a focused reader for trusted [SafeTensors](https://github.com/huggingface/safetensors#format), not a general format validator. It follows the separate-projection [Qwen3 MoE layout](https://github.com/huggingface/transformers/blob/v4.51.3/src/transformers/models/qwen3_moe/modeling_qwen3_moe.py). No packed experts, quantized GGUF, shared expert branch, biases, attention, tokenizer or text generation. No pretrained checkpoint was used in the test. This command does not start a listener or send weights or activations to browsers. Treat output vectors as private. Never put private weights or activations in this repository.
 
 ## Command line
 

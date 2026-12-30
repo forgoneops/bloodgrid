@@ -1,0 +1,5 @@
+# Local model inputs and activations
+*.safetensors
+*.gguf
+vector.json
+private/

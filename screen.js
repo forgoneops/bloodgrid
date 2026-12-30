@@ -83,7 +83,10 @@ async function generateText() {
   el('blocks').textContent=result.remote+' / '+(result.remote+result.recovered);
   el('values').textContent=`${result.cache_positions} positions. Expert calls: ${result.expert_calls.join(', ')}. This page: ${result.localSlot.weightBytes/1024} KiB of weights, ${result.localSlot.loads} loads, ${result.localSlot.hits} reuses.`;
   el('details').hidden=false;
-  el('status').textContent=`Station verified every projection and replaced ${result.recovered}.`;
+  el('devices').textContent=textPages-result.takeovers;
+  el('status').textContent=result.takeovers?
+    `Finished after ${result.takeovers} page handoff(s). The station replaced ${result.recovered} projections.`:
+    `Station verified every projection and replaced ${result.recovered}.`;
   document.body.dataset.mode='done';
 }
 start.onclick=async()=>{

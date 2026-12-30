@@ -15,16 +15,17 @@ export async function decodeText(core,post,progress) {
       return reply
     }
     let job=await ready(await post('/join',{}),180)
-    let last=-1
+    let last=-1, transfers=0
     const {pages,owner}=job
     const residents=[]
     while(!job.done) {
       const {position}=job
-      if(!Number.isInteger(position) || position<=last || position>=128 || job.input.length!==64 ||
+      if(!Number.isInteger(position) || position<last || (position===last && job.takeovers<=transfers) || position>=128 || job.input.length!==64 ||
          !Number.isInteger(pages) || pages<1 || pages>4 || !Number.isInteger(owner) || owner<0 || owner>=pages ||
          job.pages!==pages || job.owner!==owner || ![1,2].includes(job.ids.length))
         throw Error('Unexpected decoder assignment')
       last=position
+      transfers=job.takeovers
       if(!ptr) {
         capacity=pages===1?1:Math.ceil((4-owner)/pages)
         size=512+stride*capacity
@@ -38,8 +39,8 @@ export async function decodeText(core,post,progress) {
       const values=[]
       for(const id of job.ids) {
         if(!Number.isInteger(id) || id<0 || id>=4) throw Error('Invalid expert')
-        if(id%pages!==owner) throw Error('Wrong expert owner')
-        const index=pages===1?0:Math.floor(id/pages)
+        if(id%pages!==owner && !transfers) throw Error('Wrong expert owner')
+        const index=Math.floor(id/pages)%capacity
         const slot=ptr+512+index*stride
         const cold=job.file && id!==residents[index]
         if(cold) {
@@ -56,7 +57,7 @@ export async function decodeText(core,post,progress) {
         else throw Error('Projection failed')
         values.push(Array.from(new Float32Array(core.memory.buffer,output,64)))
       }
-      job=await ready(await post('/result',{key:job.key,position,values}),20)
+      job=await ready(await post('/result',{key:job.key,position,ids:job.ids,values}),20)
     }
     if(job.commits!==1) throw Error('Incomplete generation')
     return {...job,localSlot:{weightBytes:capacity*weights*2,loads,hits}}

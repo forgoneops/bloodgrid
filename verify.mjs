@@ -132,7 +132,7 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
   const checkpoint=dir+'/example.safetensors'
   try {
   await fs.writeFile(checkpoint,file)
-  for(const count of [2,4]) {
+  for(const [count,drop] of [[2,false],[4,false],[2,true]]) {
   const slots=Array.from({length:count},(_,i)=>i)
   const downloads=slots.map(()=>0)
   const duo=await openStation(count,false,false,null,null,null,true,checkpoint)
@@ -140,11 +140,21 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
     const {decodeText}=await import('./layer.mjs')
     const bytes=await (await fetch(duo.base+'/matrix.wasm')).arrayBuffer()
     const ids=slots.map(()=>[])
-    let shared=0, injected=false
+    let shared=0, injected=false, missing, replayed=false
+    const stopped=Error('Page closed')
     const results=await Promise.all(slots.map(async slot=>{
       const page=(await WebAssembly.instantiate(bytes,{})).instance.exports
       page.__wasm_call_ctors()
       return decodeText(page,async(path,data)=>{
+        if(drop && path==='/result' && data.position>=11 && data.ids.length===1 && !missing) {
+          missing=data
+          throw stopped
+        }
+        if(missing && path==='/result' && data.ids.some(id=>id%count===missing.ids[0]%count) && !replayed) {
+          assert.equal((await submit(duo,'/result',missing)).status,409)
+          assert.equal((await submit(duo,'/shard',{key:missing.key,position:missing.position,id:missing.ids[0]})).status,409)
+          replayed=true
+        }
         if(path==='/shard') {
           if(!downloads[slot]) assert.equal((await submit(duo,path,{...data,id:(data.id+1)%4})).status,409)
           const response=await submit(duo,path,data)
@@ -155,7 +165,7 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
           downloads[slot]++
           return payload
         }
-        if(data.position===12 && !injected) {data.values[0][63]+=1;injected=true}
+        if(!drop && data.position===12 && !injected) {data.values[0][63]+=1;injected=true}
         const response=await submit(duo,path,data)
         assert.equal(response.status,200)
         if(data.position===0) assert.equal((await submit(duo,path,data)).status,409)
@@ -163,8 +173,22 @@ if(process.env.MATRIX_NATIVE && process.platform==='linux') {
       },job=>{
         if(job.ids.length===2) shared++
         ids[slot].push(...job.ids)
-      })
+      }).catch(error=>{if(error!==stopped) throw error;return null})
     }))
+    if(drop) {
+      assert(missing && replayed)
+      const survivors=results.filter(Boolean)
+      assert.equal(survivors.length,1)
+      const result=survivors[0]
+      for(const field of ['completion','stop','cache_positions','expert_calls']) assert.deepEqual(result[field],serial[field])
+      assert.equal(result.takeovers,1)
+      assert.equal(result.recovered,0)
+      assert.equal(result.remote,2*serial.cache_positions)
+      assert.equal(result.commits,1)
+      console.log('Rescue',missing.position,result.completion,result.remote,result.takeovers,'late replay rejected')
+      continue
+    }
+    assert.equal(results[0].takeovers,0)
     const reports=results.map(({localSlot,...report},slot)=>{
       const owned=new Set(ids[slot])
       assert.equal(owned.size,4/count)

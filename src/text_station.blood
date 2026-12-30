@@ -42,17 +42,18 @@ priv struct TextRun {
     file: bool,
     model: Decoder, fit: Fitted, ctx: Context, pending: Vec<Work>, keys: Vec<str>,
     parts: Vec<Vec<f32>>, previous: Vec<str>, report: str,
+    owners: Vec<u64>, retired: Vec<bool>, takeovers: u64, rescue_at: u64,
     deadline: u64, output: Vec<u8>, calls: Vec<u64>, recovered: u64,
 }
 @derive(std.Json)
 priv struct TextFetch { key: str, position: u64, id: u64 }
 @derive(std.Json)
-priv struct TextReply { key: str, position: u64, values: Vec<Vec<f32>> }
+priv struct TextReply { ids: Vec<u64>, key: str, position: u64, values: Vec<Vec<f32>> }
 @derive(std.Json)
-priv struct TextJob { pages: u64, owner: u64, file: bool, key: str, position: u64, input: Vec<f32>, ids: Vec<u64>, completion: str }
+priv struct TextJob { takeovers: u64, pages: u64, owner: u64, file: bool, key: str, position: u64, input: Vec<f32>, ids: Vec<u64>, completion: str }
 @derive(std.Json)
 priv struct TextResult {
-    done: bool, completion: str, stop: str, cache_positions: u64,
+    takeovers: u64, done: bool, completion: str, stop: str, cache_positions: u64,
     expert_calls: Vec<u64>, recovered: u64, remote: u64, commits: u64,
 }
 
@@ -64,6 +65,7 @@ priv fn new_text() -> TextRun fails { std.Malformed } {
 priv fn text_state(move model: Decoder, move fit: Fitted, file: bool) -> TextRun {
     TextRun { file, model: move model, fit: move fit, ctx: fresh_context(), pending: Vec.new<Work>(),
         keys: Vec.new<str>(), parts: Vec.new<Vec<f32>>(), previous: Vec.new<str>(), report: "",
+        owners: Vec.new<u64>(), retired: Vec.new<bool>(), takeovers: 0, rescue_at: 0,
         deadline: 0, output: Vec.new<u8>(), calls: Vec.filled<u64>(4, 0), recovered: 0 }
 }
 
@@ -73,7 +75,7 @@ priv fn assigned(run: TextRun, slot: u64) -> Vec<u64> {
     if !run.pending.is_empty() {
         let rank: u64 = 0
         while rank < 2 {
-            if run.pending[0].ids[rank]%run.keys.len() == slot && run.parts[rank].is_empty() {
+            if run.owners[run.pending[0].ids[rank]] == slot && run.parts[rank].is_empty() {
                 ranks.push(rank)
             }
             rank = rank+1
@@ -89,19 +91,41 @@ priv fn text_job(run: TextRun, slot: u64) -> str fails { std.Malformed } {
     if ids.is_empty() {
         return "{\"waiting\":true,\"key\":\"$key\"}"
     }
-    let job = TextJob { pages: run.keys.len(), owner: slot, file: run.file, key, position: run.ctx.keys.len()-1, input: run.pending[0].input.clone(),
+    let job = TextJob { takeovers: run.takeovers, pages: run.keys.len(), owner: slot, file: run.file, key, position: run.ctx.keys.len()-1, input: run.pending[0].input.clone(),
         ids: move ids, completion: std.text.from_utf8_slice(run.output)? }
     std.json.encode(job)
 }
 
 priv fn next_text(mut run: TextRun, token: u64, slot: u64) -> str fails { std.Malformed } {
     let work = prepare_step(run.model, mut run.ctx, token)?
+    run.rescue_at = std.perf.now_ns()+1500*1000000
     run.pending.push(move work)
     run.parts.clear()
     run.parts.push(Vec.new<f32>())
     run.parts.push(Vec.new<f32>())
     run.deadline = std.perf.now_ns()+7000000000
     text_job(run, slot)?
+}
+
+// An idle poll proves the replacement page is live. Move all experts of
+// each stalled owner, keeping completed ranks and the existing KV position.
+priv fn rescue_text(mut run: TextRun, slot: u64, now: u64) {
+    if run.pending.is_empty() || now < run.rescue_at || !assigned(run, slot).is_empty() { return }
+    let rank: u64 = 0
+    while rank < 2 {
+        let old = run.owners[run.pending[0].ids[rank]]
+        if old != slot && run.parts[rank].is_empty() {
+            run.retired[old] = true
+            run.takeovers = run.takeovers+1
+            let id: u64 = 0
+            while id < 4 {
+                if run.owners[id] == old { run.owners[id] = slot }
+                id = id+1
+            }
+        }
+        rank = rank+1
+    }
+    run.rescue_at = now+1500*1000000
 }
 
 priv fn text_api(fd: std.os.Fd, path: str, body: str, pages: i32, mut run: TextRun)
@@ -116,6 +140,10 @@ priv fn text_api(fd: std.os.Fd, path: str, body: str, pages: i32, mut run: TextR
             run.ctx = fresh_context()
             run.output.clear()
             run.recovered = 0
+            run.takeovers = 0
+            run.retired = Vec.filled<bool>(pages.to_u64(), false)
+            run.owners.clear()
+            for id in [0u64,1,2,3] { run.owners.push(id%pages.to_u64()) }
             run.calls = Vec.filled<u64>(4, 0)
             run.deadline = now+30*1000000000
         }
@@ -150,7 +178,10 @@ priv fn text_api(fd: std.os.Fd, path: str, body: str, pages: i32, mut run: TextR
         for key in run.previous { if ticket.key == key { return answer(fd, run.report)? } }
         let j: u64 = 0
         while now < run.deadline && j < run.keys.len() {
-            if run.keys[j] == ticket.key { return answer(fd, text_job(run, j)?)? }
+            if run.keys[j] == ticket.key && !run.retired[j] {
+                rescue_text(mut run, j, now)
+                return answer(fd, text_job(run, j)?)?
+            }
             j = j+1
         }
     }
@@ -165,6 +196,9 @@ priv fn text_api(fd: std.os.Fd, path: str, body: str, pages: i32, mut run: TextR
     if ranks.is_empty() || reply.position != pos-1 {
         return http_send(fd, "409 Expired", "application/json", "{}")?
     }
+    let expected = Vec.new<u64>()
+    for rank in ranks { expected.push(run.pending[0].ids[rank]) }
+    if expected != reply.ids { return http_send(fd, "409 Expired", "application/json", "{}")? }
     require_valid(reply.values.len() == ranks.len())?
     let i: u64 = 0
     while i < reply.values.len() {
@@ -184,7 +218,7 @@ priv fn text_api(fd: std.os.Fd, path: str, body: str, pages: i32, mut run: TextR
         if run.output.len() < 48 { return answer(fd, next_text(mut run, token, slot)?)? }
     }
     run.deadline = 0
-    let result = TextResult { done: true, completion: std.text.from_utf8_slice(run.output)?,
+    let result = TextResult { takeovers: run.takeovers, done: true, completion: std.text.from_utf8_slice(run.output)?,
         stop: if token == 95 { "eos" } else { "limit" }, cache_positions: pos,
         expert_calls: run.calls.clone(), recovered: run.recovered, remote: 2*pos-run.recovered, commits: 1 }
     run.previous = std.mem.take(mut run.keys)

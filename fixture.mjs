@@ -1,5 +1,5 @@
 // This is the entire public model. Never resolve a path from a request.
-export function fixture(widths=[3,3,3,3]) {
+export function fixture(widths=[3,3,3,3],router=[1,0,0,1,-1,0,0,-1]) {
   const header={}, buffers=[]
   let pos=0
   function tensor(name,dtype,shape,data) {
@@ -8,8 +8,9 @@ export function fixture(widths=[3,3,3,3]) {
     buffers.push(bytes)
     pos+=bytes.length
   }
-  tensor('gate','F32',[4,2],new Float32Array([1,0,0,1,-1,0,0,-1]))
-  for(let id=0;id<4;id++) {
+  if(router.length!==2*widths.length) throw Error('Invalid router shape')
+  tensor('gate','F32',[widths.length,2],new Float32Array(router))
+  for(let id=0;id<widths.length;id++) {
     const prefix=`experts.${id}.`
     const w=widths[id]
     const repeat=values=>Uint16Array.from({length:2*w},(_,i)=>values[i%values.length])

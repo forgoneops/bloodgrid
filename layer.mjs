@@ -35,7 +35,7 @@ export function layer(core,bytes,blocks=null) {
   const data=bytes.subarray(8+n)
   const ids=blocks?[...new Set(blocks.map(b=>b[2]))].sort((a,b)=>a-b):[0,1,2,3]
   const layout=[]
-  if(!ids.length || ids.some(id=>!Number.isInteger(id)||id<0||id>3) ||
+  if(!ids.length || ids.some(id=>!Number.isInteger(id)||id<0||id>63) ||
     Object.keys(header).length!==3*ids.length+(blocks?0:1))
     throw Error('Unexpected expert set')
   let cursor=0
@@ -82,7 +82,7 @@ export function layer(core,bytes,blocks=null) {
   }
   function project(token,id) {
     input(token)
-    if(!Number.isInteger(id)||id<0||id>3) throw Error('Invalid demo expert')
+    if(!Number.isInteger(id)||id<0||id>63) throw Error('Invalid demo expert')
     const slot=ids.indexOf(id)
     if(slot<0) throw Error('Expert not resident')
     const {offset,words}=layout[slot],g=ptr+offset

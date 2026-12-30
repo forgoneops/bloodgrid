@@ -15,16 +15,23 @@ let server
 try {
   const shard=join(dir,'demo.safetensors'),input=join(dir,'x.json'),reference=[]
   const fromDisk=nativeHTTP && process.argv.includes('--file')
-  const widths=fromDisk?[1,5,17,257]:[3,3,3,3]
-  const bytes=fixture(widths)
+  // All four selected IDs are even: assigning by id % 2 would starve page 1.
+  const active=fromDisk?[0,2,4,12]:[0,1,2,3]
+  const widths=fromDisk?Array(13).fill(3):[3,3,3,3]
+  const router=Array(widths.length*2).fill(0)
+  active.forEach((id,i)=>{
+    if(fromDisk) widths[id]=[1,5,17,257][i]
+    router[2*id+i%2]=i<2?1:-1
+  })
+  const bytes=fixture(widths,router)
   const offset=8+bytes.readUInt32LE(0)
   const tensors=JSON.parse(bytes.subarray(8,offset).toString())
   if(fromDisk) {
     bytes.writeFloatLE(1.25,offset)
-    for(let id=0;id<4;id++) bytes.writeFloatLE(7+id,offset+tensors[`demo.experts.${id}.down_proj.weight`].data_offsets[0])
+    for(const id of active) bytes.writeFloatLE(7+id,offset+tensors[`demo.experts.${id}.down_proj.weight`].data_offsets[0])
     // Same byte count, incompatible shape: refuse before opening a listener.
     const invalid=Buffer.from(bytes)
-    const at=invalid.indexOf('[5,2]',invalid.indexOf('demo.experts.1.up_proj.weight'))
+    const at=invalid.indexOf('[5,2]',invalid.indexOf('demo.experts.2.up_proj.weight'))
     assert(at>0 && at<offset)
     invalid.write('[2,5]',at)
     writeFileSync(shard,invalid)
@@ -40,6 +47,7 @@ try {
   const {base}=server
   const post=(path,data)=>submit(server,path,data)
   const info=await (await post('/mode')).json()
+  if(nativeHTTP) assert.equal(info.experts,widths.length)
   assert.equal(Boolean(info.fileBacked),Boolean(fromDisk))
   assert(info.moe && Boolean(info.sharded)===Boolean(nativeHTTP))
   assert.equal((await fetch(base+'/private.safetensors')).status,nativeHTTP?404:403)
@@ -96,16 +104,17 @@ try {
         if(reused) assert.equal(previous[client],worker)
         if(round==='swap') assert.throws(()=>previous[client].project(0,0),/released/)
         previous[client]=worker
-        assert.deepEqual(worker.ids,[page,page+2])
-        assert.equal(worker.weightBytes,16*(widths[page]+widths[page+2]))
+        assert.deepEqual(worker.ids,[active[page],active[page+2]])
+        assert.equal(worker.weightBytes,16*(widths[active[page]]+widths[active[page+2]]))
         assigned.push(...worker.ids)
-        assert.throws(()=>worker.project(0,1-page),/not resident/)
+        assert.throws(()=>worker.project(0,active[1-page]),/not resident/)
       }
       replies.push({key,values:blocks.map(([,token,id])=>worker.project(token,id))})
       if(!nativeHTTP) worker.release()
     }
     if(nativeHTTP) {
-      assert.deepEqual(assigned.sort(),[0,1,2,3])
+      assert.deepEqual(assigned.sort((a,b)=>a-b),active)
+      console.log('Selected expert IDs:',assigned)
       assert.equal(downloads-before,round==='warm'?0:2)
       console.log('PASS:',round,'shard downloads',downloads-before)
     }

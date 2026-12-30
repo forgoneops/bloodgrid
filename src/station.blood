@@ -61,7 +61,7 @@ priv fn finish_banks(mut room: Room) fails { std.Malformed } {
 
 priv fn api_call(fd: std.os.Fd, path: str, body: str, mut room: Room)
     needs { std.sys.Fs, std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    if path == "/mode" { return answer(fd, "{\"moe\":${room.moe},\"sharded\":${room.moe},\"fileBacked\":${!room.demo.source.is_empty()}}")? }
+    if path == "/mode" { return answer(fd, "{\"moe\":${room.moe},\"sharded\":${room.moe},\"fileBacked\":${!room.demo.source.is_empty()},\"experts\":${room.demo.count}}")? }
     let now = std.perf.now_ns()
     if room.expires != 0 && now >= room.expires { complete_room(mut room)? }
     if room.moe && path == "/shard" {
@@ -236,7 +236,7 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
         }
     }
     require_valid(pages <= 8 && port <= 65535 && !host.contains(":") && host != "0.0.0.0")?
-    require_valid(path == "" || (moe && host == "127.0.0.1" && pages <= 4))?
+    require_valid(path == "" || (moe && host == "127.0.0.1"))?
     let revision = if path == "" { "matrix-demo-v1" } else { nonce()? }
     let address = std.sys.SocketAddr.parse_ip(host, port.to_u16())?
     let secret = nonce()?

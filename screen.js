@@ -10,6 +10,7 @@ function dropShard() {
 window.addEventListener('pagehide',dropShard);
 document.addEventListener('visibilitychange',()=>{if(document.hidden) dropShard()});
 function routing(routes) {
+  const palette=[...new Set(routes.map(r=>r.id))].sort((a,b)=>a-b);
   const chart=el('routes');
   chart.textContent='';
   for(let i=0;i<4;i++) {
@@ -25,11 +26,11 @@ function routing(routes) {
     pair.forEach(({id,weight})=>{
       const rect=document.createElementNS(bar.namespaceURI,'rect');
       const w=198*weight;
-      for(const [key,value] of Object.entries({x,width:w,height:30,rx:6,fill:['#ff967b','#91dec7','#cdb7fb','#facf82'][id]})) rect.setAttribute(key,value);
+      for(const [key,value] of Object.entries({x,width:w,height:30,rx:6,fill:['#ff967b','#91dec7','#cdb7fb','#facf82'][palette.indexOf(id)%4]})) rect.setAttribute(key,value);
       bar.appendChild(rect);
       const text=document.createElementNS(bar.namespaceURI,'text');
       text.setAttribute('x',x+w/2);text.setAttribute('y',19);text.setAttribute('text-anchor','middle');
-      text.textContent='E'+id;
+      text.textContent=w>=32?'E'+id:'';
       bar.appendChild(text);
       x+=w+2;
       const desc=document.createElement('span');
@@ -141,7 +142,7 @@ start.onclick=async()=>{
       }
       el('tag').textContent=mode.fileBacked?'SAFETENSORS · LOCAL FILE':'SAFETENSORS · DEMO';
       el('title').textContent='Run one layer.';
-      el('hint').textContent='Four inputs. Four experts. Join nearby devices to share the work, or run it on this page.';
+      el('hint').textContent=`Four inputs. ${mode.experts||4} experts. Two selected per input.`;
     } else cache=banks(core);
     if(core.project(0,7,0,256)!==-830) throw Error('This browser failed its calculation check.');
     start.disabled=false;start.textContent='Join this round';

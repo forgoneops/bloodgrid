@@ -6,7 +6,7 @@ namespace matrix
 priv struct Route { token: u64, id: u64, weight: f32 }
 @derive(std.Json)
 priv struct LayerReply { key: str, values: Vec<Vec<f32>> }
-priv struct Demo { source: Vec<Tensor>, routes: Vec<Route>, frames: Vec<f32>, jobs: Vec<i32> }
+priv struct Demo { count: u64, active: Vec<u64>, source: Vec<Tensor>, routes: Vec<Route>, frames: Vec<f32>, jobs: Vec<i32> }
 
 // The public fixture is procedural. Recreate one expert on demand, never
 // retain an all-expert tensor array in the station's long-lived room.
@@ -37,9 +37,11 @@ priv fn index_layer(path: str) -> Vec<Tensor> needs { std.sys.Fs }
     let shards = Vec.new<Shard>()
     shards.push(open_shard(path)?)
     let router = lookup(shards, "demo.gate")?
-    require_valid(router.rows == 4 && router.cols == 2 && router.format == 0)?
+    require_valid(router.rows >= 2 && router.rows <= 64 && router.cols == 2 && router.format == 0)?
+    let count = router.rows
     index.push(move router)
-    for id in [0u64,1u64,2u64,3u64] {
+    let id: u64 = 0
+    while id < count {
         let prefix = "demo.experts.$id"
         let g = lookup(shards, "${prefix}.gate_proj")?
         let u = lookup(shards, "${prefix}.up_proj")?
@@ -50,6 +52,7 @@ priv fn index_layer(path: str) -> Vec<Tensor> needs { std.sys.Fs }
         index.push(move g)
         index.push(move u)
         index.push(move down)
+        id = id + 1
     }
     for a in index {
         for b in index {
@@ -87,6 +90,8 @@ priv fn expert_payload(source: [Tensor], id: u64) -> Vec<u8> needs { std.sys.Fs 
 priv fn make_demo(path: str, pages: i32) -> Demo needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let source = index_layer(path)?
+    let count = if source.is_empty() { 4u64 } else { source[0].rows }
+    let selected = Vec.filled<bool>(count, false)
     let data = std.bytes.Bytes.new()
     for f in [1.0f32,0.0,0.0,1.0,-1.0,0.0,0.0,-1.0] { data.push_u32_le(f.to_bits()) }
     let router = if source.is_empty() { demo_words(data.view_of()) } else { demo_words(read_layer(source, 0, 1)?) }
@@ -96,13 +101,14 @@ priv fn make_demo(path: str, pages: i32) -> Demo needs { std.sys.Fs }
     let token: u64 = 0
     while token < 4 {
         let x = [inputs[2*token], inputs[2*token+1]]
-        let scores = [0.0f32,0.0,0.0,0.0]
-        let probs = [0.0f32,0.0,0.0,0.0]
+        let scores = Vec.filled<f32>(count, 0.0)
+        let probs = Vec.filled<f32>(count, 0.0)
         require_valid(expert_rows(router, 0, x, mut scores) == 1)?
         require_valid(router_topk(scores, mut probs, 2) == 1)?
         let id: u64 = 0
-        while id < 4 {
+        while id < count {
             if probs[id] > 0.0 {
+                selected[id] = true
                 let w = demo_words(expert_payload(source, id)?)
                 let out = [0.0f32,0.0]
                 let n = w.len()/4
@@ -119,26 +125,30 @@ priv fn make_demo(path: str, pages: i32) -> Demo needs { std.sys.Fs }
         token = token + 1
     }
     require_valid(routes.len() == 8)?
-    // A custom router may skip experts. Never issue an empty assignment.
-    if !source.is_empty() {
-        let occupied = [false,false,false,false]
-        for route in routes { occupied[route.id%pages.to_u64()] = true }
-        let slot: u64 = 0
-        while slot < pages.to_u64() { require_valid(occupied[slot])?; slot = slot + 1 }
+    // Rank only active IDs. Sparse IDs with the same remainder must not
+    // collide on one page while another page stays idle.
+    let active = Vec.new<u64>()
+    let id: u64 = 0
+    while id < count {
+        if selected[id] { active.push(id) }
+        id = id + 1
     }
-    Demo { source: move source, routes: move routes, frames: move frames, jobs: Vec.filled<i32>(99, 0) }
+    require_valid(source.is_empty() || active.len() >= pages.to_u64())?
+    Demo { count, active: move active, source: move source, routes: move routes, frames: move frames, jobs: Vec.filled<i32>(99, 0) }
 }
 
-// Each expert occurs twice. Keep both calls together up to four pages;
-// beyond four, spread second calls across additional replica slots.
+// Only the built-in fixture supports more pages than active experts.
 priv fn place_layer(mut d: Demo, pages: i32) fails { std.Malformed } {
     require_valid(layer_open(mut d.jobs, pages) == 1)?
-    let seen = [false,false,false,false]
+    let seen = Vec.filled<bool>(d.count, false)
     let i: u64 = 0
     while i < 8 {
         let id = d.routes[i].id
-        let replica = if pages > 4 && seen[id] { 4 } else { 0 }
-        d.jobs[3+3*i] = (id.to_i32()+replica) % pages
+        let rank: u64 = 0
+        while rank < d.active.len() && d.active[rank] != id { rank = rank + 1 }
+        require_valid(rank < d.active.len())?
+        let replica = if d.source.is_empty() && pages > 4 && seen[id] { 4 } else { 0 }
+        d.jobs[3+3*i] = (rank.to_i32()+replica) % pages
         d.frames[6*i+1] = 0.0
         seen[id] = true
         i = i + 1
@@ -146,7 +156,7 @@ priv fn place_layer(mut d: Demo, pages: i32) fails { std.Malformed } {
 }
 
 priv fn expert_shard(d: Demo, page: i32) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let owned = [false,false,false,false]
+    let owned = Vec.filled<bool>(d.count, false)
     let i: u64 = 0
     while i < 8 {
         if d.jobs[3+3*i] == page { owned[d.routes[i].id] = true }
@@ -154,7 +164,7 @@ priv fn expert_shard(d: Demo, page: i32) -> Vec<u8> needs { std.sys.Fs } fails {
     }
     let header = "{"
     let data = std.bytes.Bytes.new()
-    for id in [0u64,1u64,2u64,3u64] {
+    for id in d.active {
         if !owned[id] { continue }
         if data.len() > 0 { header.push(",") }
         let prefix = "demo.experts.$id"

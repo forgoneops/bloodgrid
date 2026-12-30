@@ -36,7 +36,7 @@ async function main() {
   } else if (cmd==='serve') {
     return (await import('./station.mjs')).serve(v.host??'127.0.0.1',number(v.port??8844,65535),v.paired,v.moe)
   } else {
-    console.log(`CAESAR MATRIX / Blood + WebAssembly
+    console.log(`BloodGrid / Blood + WebAssembly
 node matrix.mjs demo
 node matrix.mjs expert --weights SHARD.safetensors [--weights ...] --prefix NAME --input VECTOR.json [--top-k K] [--pipes [--fail A|B|none] [--timeout-ms N]]
 node matrix.mjs run [--donor ID:TOTAL:RESERVE:MS ...] [--lost ID] [--unready ID] [--target-mib N] [--block-mib N] [--budget-ms N]

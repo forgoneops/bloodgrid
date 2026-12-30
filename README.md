@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/logo-icon.png" width="128" height="128" alt="CAESAR MATRIX emblem: isometric 3x3 obsidian-and-glass distributed compute hypercube with crimson laser conduits inside an asymmetric 45-degree chamfered CNC square frame" />
+  <img src="assets/logo-icon.png" width="128" height="128" alt="BloodGrid emblem: isometric 3x3 obsidian-and-glass distributed compute hypercube with crimson laser conduits inside an asymmetric 45-degree chamfered CNC square frame" />
 </p>
 
-<h1 align="center">CAESAR MATRIX</h1>
+<h1 align="center">BloodGrid</h1>
 
 <p align="center">
   <b>Replicated expert computation in Blood and WebAssembly — a zero-dependency fault-tolerance lab for spare devices.</b><br>
@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/scythed-ui.png" width="100%" alt="CAESAR MATRIX Scythed WebGL2 UI: obsidian-crimson 35mm film-grain backdrop, asymmetric 45-degree chamfered panels, and live Wasm expert topology">
+  <img src="docs/scythed-ui.png" width="100%" alt="BloodGrid Scythed WebGL2 UI: obsidian-crimson 35mm film-grain backdrop, asymmetric 45-degree chamfered panels, and live Wasm expert topology">
 </p>
 
 Run a Blood station and let browser pages hold weights and compute parts of a model. Start with a [browser demo](#run-the-safetensors-browser-demo), [join by QR](#scan-a-native-station-invitation), or [reproduce the trained Stories260K result](docs/VERIFICATION.md).
@@ -49,8 +49,8 @@ Run `node verify-layer.mjs` to compare against the independent CLI file-loading 
 For a station without Node.js, see [Native HTTP station](#native-http-station). For the JavaScript host below, use Node.js 22+ on a computer. No npm install. The compiled `matrix.wasm` is included.
 
 ```sh
-git clone https://github.com/forgoneops/caesar-matrix.git
-cd caesar-matrix
+git clone https://github.com/forgoneops/bloodgrid.git
+cd bloodgrid
 node matrix.mjs serve
 ```
 

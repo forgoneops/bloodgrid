@@ -2,7 +2,7 @@ namespace matrix
 
 // Legacy llama2.c v0: little-endian F32, tied classifier, interleaved RoPE.
 priv struct Tiny { d: u64, h: u64, layers: u64, heads: u64, kv: u64, vocab: u64, context: u64, w: Vec<f32> }
-priv struct Lex { pieces: Vec<str>, scores: Vec<f32>, ids: std.Map<str,u64> }
+priv struct Lex { byte_table: bool, pieces: Vec<str>, scores: Vec<f32>, ids: std.Map<str,u64> }
 @derive(std.Json)
 priv struct TinyReport { prompt_ids: Vec<u64>, generated: Vec<u64>, completion: str, stop: str, logits: Vec<f32> }
 
@@ -50,7 +50,8 @@ priv fn tiny_lex(data: [u8], vocab: u64) -> Lex fails { std.Malformed } {
     let scores = Vec.new<f32>()
     let ids = std.Map.new<str,u64>()
     let at: u64 = 4
-    while pieces.len() < vocab {
+    while at < data.len() {
+        require_valid(pieces.len() < 65536)?
         require_valid(at+8 <= data.len())?
         let score = std.f32.from_bits(std.bytes.load_u32_le(data,at))
         let n = std.bytes.load_u32_le(data,at+4).to_u64()
@@ -63,9 +64,50 @@ priv fn tiny_lex(data: [u8], vocab: u64) -> Lex fails { std.Malformed } {
         scores.push(score)
         at = at+n
     }
-    require_valid(at == data.len())?
-    Lex { pieces: move pieces, scores: move scores, ids: move ids }
+    require_valid(pieces.len() >= 4 && (vocab == 0 || pieces.len() == vocab))?
+    // Never infer byte IDs from vocabulary size alone.
+    let byte_table = pieces.len() >= 259
+    let hex = "0123456789ABCDEF"
+    if byte_table {
+        for b in 0..256 {
+            let p = pieces[b+3]
+            if p.len() != 6 || !p.starts_with("<0x") || !p.ends_with(">") || p.byte(3) != hex.byte(b/16) || p.byte(4) != hex.byte(b%16) {
+                byte_table = false
+                break
+            }
+        }
+    }
+    Lex { byte_table, pieces: move pieces, scores: move scores, ids: move ids }
 }
+// Decode across token boundaries: one UTF-8 scalar may span several IDs.
+priv fn tiny_text(lex: Lex, tokens: [u64]) -> str {
+    let bytes = std.bytes.Bytes.new()
+    for id in tokens {
+        if id == 1 || id == 2 { break }
+        if lex.byte_table && id >= 3 && id < 259 {
+            bytes.push_byte((id-3).to_u8())
+        } else { bytes.push_str(lex.pieces[id]) }
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+@derive(std.Json)
+priv struct TokenReport { vocab: u64, byte_table: bool, prompt_ids: Vec<u64>, decoded: str, roundtrip: bool }
+
+priv fn tokenize(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    require_valid(args.len() == 3)?
+    let lex = tiny_lex(tiny_read(args[1],8388608)?,0)?
+    let ids = tiny_encode(lex,args[2])?
+    let raw = tiny_text(lex,ids.view_of()[1..ids.len()])
+    require_valid(raw.starts_with(" "))?
+    let decoded = raw[1..raw.len()].clone()
+    let roundtrip = decoded == args[2]
+    let report = TokenReport { vocab: lex.pieces.len(), byte_table: lex.byte_table, prompt_ids: move ids, decoded: move decoded, roundtrip }
+    let json = std.json.encode(report)
+    std.sys.Stdio.write_out("$json\n")?
+    if roundtrip { 0 } else { 1 }
+}
+
 priv fn tiny_encode(lex: Lex, prompt: str) -> Vec<u64> fails { std.Malformed } {
     require_valid(prompt.len() > 0 && prompt.len() <= 256)?
     let tokens = Vec.new<u64>()
@@ -79,7 +121,7 @@ priv fn tiny_encode(lex: Lex, prompt: str) -> Vec<u64> fails { std.Malformed } {
         let piece = text[start..i].clone()
         if lex.ids.get_cloned_str(piece) is .Some(id) { tokens.push(id) }
         else {
-            require_valid(lex.pieces.len() >= 259)?
+            require_valid(lex.byte_table)?
             let j = start
             while j < i { tokens.push(text.byte(j).to_u64()+3); j = j+1 }
         }
@@ -238,7 +280,6 @@ priv fn llama(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std
     let cache = Vec.new<Context>()
     while cache.len() < model.layers { cache.push(fresh_context()) }
     let generated = Vec.new<u64>()
-    let completion = ""
     let stop = "limit"
     let logits = Vec.new<f32>()
     let pos: u64 = 0
@@ -254,8 +295,8 @@ priv fn llama(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std
         logits.push(scores[token])
         generated.push(token)
         if token == 1 || token == 2 { stop = "eos"; break }
-        completion.push(lex.pieces[token])
     }
+    let completion = tiny_text(lex,generated)
     let report = TinyReport { prompt_ids: move prompt, generated: move generated, completion: move completion, stop, logits: move logits }
     let json = std.json.encode(report)
     std.sys.Stdio.write_out("$json\n")?

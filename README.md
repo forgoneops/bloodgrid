@@ -91,14 +91,17 @@ These are simulations, not device probes. All output is JSON. A successful simul
 ### Native dense decoder
 
 ```sh
+./matrix tokenize TOKENIZER.bin 'Once upon a time 🦍'
 ./matrix llama MODEL.bin TOKENIZER.bin 'Once upon a time' 12
 ```
 
-Supply trusted, matching local files. The positional arguments are a legacy llama2.c v0 binary, its binary tokenizer, a nonempty UTF-8 prompt (up to 256 bytes), and a limit of 1–128 generated tokens. This command runs locally in Blood. It does not fetch files, fit a readout, invoke a Python runtime, or distribute work to browsers.
+`tokenize` reads the tokenizer alone and reports the vocabulary size, canonical byte table flag, prompt IDs (including BOS), reconstructed text and round-trip equality after removing the single inserted space. A failed parse, unsupported fallback or mismatch exits nonzero. A match does not establish checkpoint compatibility or agreement with another encoder. Compare the IDs with a known reference before inference.
+
+For `llama`, supply trusted, matching local files. The positional arguments are a legacy llama2.c v0 binary, its binary tokenizer, a nonempty UTF-8 prompt (up to 256 bytes), and a limit of 1–128 generated tokens. This command runs locally in Blood. It does not fetch files, fit a readout, invoke a Python runtime, or distribute work to browsers.
 
 The supported subset uses a seven-int little-endian header, positive vocabulary size (tied classifier), F32 tensors and both legacy rotary tables present. The decoder computes interleaved RoPE with base 10000, RMSNorm, causal multi-head or grouped-query attention with a per-layer KV cache, residuals and dense SwiGLU. The tokenizer uses the legacy score-based merge format, BOS 1, EOS 2, a dummy leading space and byte fallback at ID 3. Use the original matching tokenizer; no Unicode normalization is applied. GGUF, quantized weights, untied classifiers and modern versioned formats are not supported.
 
-JSON includes `prompt_ids`, greedy `generated` IDs, winning raw `logits` per step, `stop` and `completion`. BOS or EOS stops generation. Completion concatenates vocabulary pieces; byte escapes remain literal. Limits: model 128 MiB, tokenizer 8 MiB, at most 32 layers and context 8192. The model loads into RAM and raw and decoded buffers can coexist. This is not a streaming implementation.
+JSON includes `prompt_ids`, greedy `generated` IDs, winning raw `logits` per step, `stop` and `completion`. BOS or EOS stops generation. Local and distributed dense decoding recognize byte fallback only when IDs 3–258 contain the complete ordered `<0x00>` through `<0xFF>` table. They assemble UTF-8 across token boundaries; incomplete or invalid sequences display as replacement characters. Without that table, ordinary vocabulary pieces remain literal and unknown input characters are refused. Limits: model 128 MiB, tokenizer 8 MiB, at most 32 layers and context 8192. The model loads into RAM and raw and decoded buffers can coexist. This is not a streaming implementation.
 
 The initial numerical check used a synthetic two-layer, two-query-head, one-KV-head fixture against an independent full-prefix NumPy calculation. It checks tokenization and arithmetic, not compatibility with any particular trained checkpoint or language quality.
 

@@ -18,14 +18,18 @@ try {
   // Four nonzero router rows have even IDs. Top-3 also selects a zero-score row.
   const active=fromDisk?[0,2,4,12]:[0,1,2,3]
   const widths=fromDisk?Array(13).fill(3):[3,3,3,3]
-  const router=Array(widths.length*2).fill(0)
+  const h=fromDisk?7:2
+  const rows=vectors.map(([a,b])=>fromDisk?[a,b,0.25,-0.5,0.125,0.5,-0.25]:[a,b])
+  const inputsFile=join(dir,'inputs.json')
+  writeFileSync(inputsFile,JSON.stringify(rows))
+  const router=Array(widths.length*h).fill(0)
   active.forEach((id,i)=>{
     if(fromDisk) widths[id]=[1,5,17,257][i]
-    router[2*id+i%2]=i<2?1:-1
+    router[h*id+i%2]=i<2?1:-1
   })
   const top=fromDisk?3:2
   const selected=fromDisk?[0,1,2,4,12]:active
-  const bytes=fixture(widths,router)
+  const bytes=fixture(widths,router,h)
   const offset=8+bytes.readUInt32LE(0)
   const tensors=JSON.parse(bytes.subarray(8,offset).toString())
   if(fromDisk) {
@@ -33,11 +37,11 @@ try {
     for(const id of active) bytes.writeFloatLE(7+id,offset+tensors[`demo.experts.${id}.down_proj.weight`].data_offsets[0])
     // Same byte count, incompatible shape: refuse before opening a listener.
     const invalid=Buffer.from(bytes)
-    const at=invalid.indexOf('[5,2]',invalid.indexOf('demo.experts.2.up_proj.weight'))
+    const at=invalid.indexOf('[5,7]',invalid.indexOf('demo.experts.2.up_proj.weight'))
     assert(at>0 && at<offset)
-    invalid.write('[2,5]',at)
+    invalid.write('[7,5]',at)
     writeFileSync(shard,invalid)
-    const bad=spawnSync(nativeHTTP,['serve','--moe','--port','0','--public-layer',shard],{timeout:3000})
+    const bad=spawnSync(nativeHTTP,['serve','--moe','--port','0','--public-layer',shard,'--public-input',inputsFile],{timeout:3000})
     assert.ifError(bad.error)
     assert.equal(bad.signal,null)
     assert.notEqual(bad.status,0)
@@ -45,7 +49,7 @@ try {
     console.log('PASS: rejected mismatched projection; widths',widths)
   }
   writeFileSync(shard,bytes)
-  server=await openStation(2,false,true,fromDisk?shard:null,fromDisk?top:null)
+  server=await openStation(2,false,true,fromDisk?shard:null,fromDisk?top:null,fromDisk?inputsFile:null)
   const {base}=server
   const post=(path,data)=>submit(server,path,data)
   const info=await (await post('/mode')).json()
@@ -66,14 +70,14 @@ try {
     c.__wasm_call_ctors()
     return c
   })
-  for(const vector of vectors) {
+  for(const vector of rows) {
     writeFileSync(input,JSON.stringify(vector))
     const result=await expert([shard],'demo',input,top)
     reference.push(...result.output)
   }
   const experts=widths.map((w,id)=>{
     const start=offset+tensors[`demo.experts.${id}.gate_proj.weight`].data_offsets[0]
-    return bytes.subarray(start,start+16*w)
+    return bytes.subarray(start,start+8*h*w)
   })
   let downloads=0
   const resident=peers.map(core=>residentShard(core,async key=>{
@@ -107,7 +111,7 @@ try {
         if(round==='swap') assert.throws(()=>previous[client].project(0,0),/released/)
         previous[client]=worker
         assert.deepEqual(worker.ids,selected.filter((_,i)=>i%2===page))
-        assert.equal(worker.weightBytes,16*worker.ids.reduce((n,id)=>n+widths[id],0))
+        assert.equal(worker.weightBytes,8*h*worker.ids.reduce((n,id)=>n+widths[id],0))
         assigned.push(...worker.ids)
         assert.throws(()=>worker.project(0,selected[1-page]),/not resident/)
       }
@@ -120,7 +124,7 @@ try {
       assert.equal(downloads-before,round==='warm'?0:2)
       console.log('PASS:',round,'shard downloads',downloads-before)
     }
-    if(fault) replies[0].values[1][0]+=1
+    if(fault) replies[0].values[1][h-1]+=1
     const pending=post('/result',replies[0])
     if(!fault) {
       const other=await post('/result',replies[1])
@@ -130,6 +134,7 @@ try {
     assert.deepEqual(result.output.map(Math.fround),reference.map(Math.fround))
     assert.equal(result.commits,1)
     const missing=fault?replies[1].values.length:0
+    assert.equal(result.output.length,4*h)
     assert.equal(result.routes.length,4*top)
     assert.equal(result.remote+result.recovered,4*top)
     assert.equal(result.recovered,missing+(fault?1:0))

@@ -99,9 +99,10 @@ priv fn api_call(fd: std.os.Fd, path: str, body: str, mut room: Room)
             }
             i = i + 1
         }
+        let inputs = if room.moe { std.json.encode(room.demo.inputs) } else { "[]" }
         room.tickets.push(key.clone())
         room.used.push(false)
-        return answer(fd, "{\"page\":$page,\"mode\":\"$mode\",\"key\":\"$key\",\"revision\":\"${room.revision}\",\"blocks\":[$blocks]}")?
+        return answer(fd, "{\"page\":$page,\"mode\":\"$mode\",\"key\":\"$key\",\"revision\":\"${room.revision}\",\"inputs\":$inputs,\"blocks\":[$blocks]}")?
     }
     let pending = "{\"pending\":true}"
     if path == "/status" {
@@ -152,12 +153,12 @@ priv fn request(fd: std.os.Fd, site: Site, mut room: Room)
     needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.Overflow } {
     let buf = std.bytes.Bytes.new()
     let deadline = std.perf.now_ns() + 500000000
-    while buf.len() < 12288 && std.perf.now_ns() < deadline {
+    while buf.len() < 139264 && std.perf.now_ns() < deadline {
         if std.sys.Net.readable(fd)? == 0 {
             std.sys.Clock.sleep(std.time.millis(2))
             continue
         }
-        if std.sys.Net.recv_upto(fd, mut buf, 12288-buf.len())? == 0 { return }
+        if std.sys.Net.recv_upto(fd, mut buf, 139264-buf.len())? == 0 { return }
         let raw = std.text.from_utf8_slice(buf.view_of())?
         let end = raw.find("\r\n\r\n") ?? raw.len()
         if end == raw.len() { continue }
@@ -193,7 +194,7 @@ priv fn request(fd: std.os.Fd, site: Site, mut room: Room)
             if name == "content-length" {
                 require_valid(!sized)?
                 length = numeric(value, false)?.to_u64()
-                require_valid(length <= 4096)?
+                require_valid(length <= 131072)?
                 sized = true
             }
             i = i + 1
@@ -210,6 +211,7 @@ priv fn close_socket(move fd: std.os.Fd) needs { std.sys.Net } { std.sys.Net.clo
 
 priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad } {
+    let input = ""
     let path = ""
     let top: i32 = 0
     let moe = false
@@ -232,6 +234,10 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
                 top = numeric(args[i], true)?
                 require_valid(top <= 8)?
             }
+            else if flag == "--public-input" {
+                require_valid(input == "" && args[i] != "")?
+                input = args[i].clone()
+            }
             else if flag == "--public-layer" {
                 require_valid(path == "" && args[i] != "")?
                 path = args[i].clone()
@@ -242,6 +248,7 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
         }
     }
     require_valid(pages <= 8 && port <= 65535 && !host.contains(":") && host != "0.0.0.0")?
+    require_valid(input == "" || path != "")?
     require_valid(path == "" || (moe && host == "127.0.0.1"))?
     let revision = if path == "" { "matrix-demo-v1" } else { nonce()? }
     require_valid(top == 0 || moe)?
@@ -253,7 +260,7 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
     let site = Site { layer: move layer, html: std.sys.Fs.read("index.html")?, css: std.sys.Fs.read("screen.css")?,
         js: std.sys.Fs.read("screen.js")?, wasm: std.sys.Fs.read("matrix.wasm")?,
         banks: std.sys.Fs.read("banks.mjs")?, auth: "Bearer $secret" }
-    let room = Room { revision, moe, demo: make_demo(path, pages, top)?, pages, paired, state: Vec.filled<i32>(262, 0), tickets: Vec.new<str>(), used: Vec.new<bool>(),
+    let room = Room { revision, moe, demo: make_demo(path, input, pages, top)?, pages, paired, state: Vec.filled<i32>(262, 0), tickets: Vec.new<str>(), used: Vec.new<bool>(),
         previous: Vec.new<str>(), report: "", expires: 0, run: 0, seed: 0 }
     let listener = std.sys.Net.listen(address, std.sys.ListenOptions { backlog: 64 })?
     defer close_socket(move listener)

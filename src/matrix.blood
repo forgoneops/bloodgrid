@@ -508,9 +508,9 @@ pub fn export_layer_expert(gate: [u16], up: [u16], down: [u16], x: [f32], mut ou
 }
 
 priv fn layer_expert(gate: [u16], up: [u16], down: [u16], x: [f32], mut out: [f32]) -> i32 {
-    if x.len() != 2 || out.len() != 2 || gate.len() % 2 != 0 { return 0 }
-    let width = gate.len()/2
-    if width == 0 || width > 65536 || up.len() != 2*width || down.len() != 4*width { return 0 }
+    if x.len() < 2 || x.len() > 128 || out.len() != x.len() || gate.len() % x.len() != 0 { return 0 }
+    let width = gate.len()/x.len()
+    if width == 0 || width > 65536 || up.len() != gate.len() || down.len() != 2*gate.len() { return 0 }
     let left = Vec.filled<f32>(width, 0.0)
     let right = Vec.filled<f32>(width, 0.0)
     if expert_rows(gate, 1, x, mut left) != 1 { return 0 }
@@ -519,8 +519,8 @@ priv fn layer_expert(gate: [u16], up: [u16], down: [u16], x: [f32], mut out: [f3
     expert_rows(down, 0, left, mut out)
 }
 
-// Each job uses six floats: probability, observed flag, candidate x/y,
-// reference x/y. Missing and incorrect vectors fall back as a whole.
+// Each job contains probability, observed flag, candidate and reference.
+// Missing and incorrect vectors fall back as a whole.
 @export("layer_finish")
 pub fn export_layer_finish(mut jobs: [i32], frames: [f32], mut output: [f32]) -> i32 {
     layer_finish(mut jobs, frames, mut output)
@@ -530,28 +530,34 @@ priv fn layer_finish(mut jobs: [i32], frames: [f32], mut output: [f32]) -> i32 {
     if jobs.len() != 99 || jobs[1] != 0 || jobs[0] < 4 || jobs[0] > 32 || jobs[0]%4 != 0 { return -1 }
     let total = jobs[0].to_u64()
     let top = total/4
-    if frames.len() != 6*total || output.len() != 8 { return -1 }
+    let hidden = output.len()/4
+    let stride = 2+2*hidden
+    if hidden < 2 || hidden > 128 || output.len()%4 != 0 || frames.len() != stride*total { return -1 }
     let i: u64 = 0
     let recovered: i32 = 0
     while i < total {
-        let at = i * 6
-        let offset = (i / top) * 2
+        let at = i * stride
+        let offset = (i / top) * hidden
         let weight = frames[at]
         if !std.f32.is_finite(weight) || weight < 0.0 || weight > 1.0 { return -1 }
-        if i % top == 0 {
-            output[offset] = 0.0
-            output[offset+1] = 0.0
+        let remote = jobs[5+i*3] == 1 && frames[at+1] == 1.0
+        let j: u64 = 0
+        while j < hidden {
+            if frames[at+2+j] != frames[at+2+hidden+j] { remote = false }
+            j = j + 1
         }
-        let remote = jobs[5 + i*3] == 1 && frames[at+1] == 1.0
-            && frames[at+2] == frames[at+4] && frames[at+3] == frames[at+5]
-        let src = if remote { at+2 } else { at+4 }
+        let src = if remote { at+2 } else { at+2+hidden }
         if !remote {
             recovered = recovered + 1
             jobs[5 + i*3] = 1
         }
-        output[offset] = output[offset] + frames[src] * weight
-        output[offset+1] = output[offset+1] + frames[src+1] * weight
-        if !std.f32.is_finite(output[offset]) || !std.f32.is_finite(output[offset+1]) { return -1 }
+        j = 0
+        while j < hidden {
+            if i%top == 0 { output[offset+j] = 0.0 }
+            output[offset+j] = output[offset+j] + frames[src+j]*weight
+            if !std.f32.is_finite(output[offset+j]) { return -1 }
+            j = j + 1
+        }
         i = i + 1
     }
     if dispatch_commit(mut jobs) != 1 { return -1 }

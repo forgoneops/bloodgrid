@@ -11,26 +11,30 @@ export function residentShard(core,fetchBytes) {
     current=null
     identity=null
   }
-  async function acquire({blocks,key,revision}) {
+  async function acquire({blocks,key,revision,inputs=vectors}) {
     const ids=[...new Set(blocks.map(b=>b[2]))].sort((a,b)=>a-b)
-    const next=JSON.stringify([revision,ids])
+    const next=JSON.stringify([revision,ids,inputs])
     if(current && typeof revision==='string' && revision && identity===next)
       return {model:current,reused:true}
     clear()
     const request=epoch
     const bytes=await fetchBytes(key)
     if(request!==epoch) throw Error('Page paused. Join again.')
-    current=layer(core,bytes,blocks)
+    current=layer(core,bytes,blocks,inputs)
     identity=next
     return {model:current,reused:false}
   }
   return {acquire,clear}
 }
 
-export function layer(core,bytes,blocks=null) {
+export function layer(core,bytes,blocks=null,inputs=vectors) {
+  const h=Array.isArray(inputs)&&Array.isArray(inputs[0])?inputs[0].length:0
+  if(h<2||h>128||inputs.length!==4||(!blocks&&h!==2)||inputs.some(row=>
+    !Array.isArray(row)||row.length!==h||row.some(v=>!Number.isFinite(v)||!Number.isFinite(Math.fround(v)))))
+    throw Error('Invalid layer inputs')
   const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength)
   const n=view.getUint32(0,true)
-  if(view.getUint32(4,true)!==0 || n>8192 || n%8) throw Error('Invalid demo header')
+  if(view.getUint32(4,true)!==0 || n>16384 || n%8) throw Error('Invalid demo header')
   const header=JSON.parse(new TextDecoder().decode(bytes.subarray(8,8+n)))
   const data=bytes.subarray(8+n)
   const ids=blocks?[...new Set(blocks.map(b=>b[2]))].sort((a,b)=>a-b):[0,1,2,3]
@@ -50,22 +54,22 @@ export function layer(core,bytes,blocks=null) {
     const name=`experts.${i}`
     const gate=header[`demo.${name}.gate_proj.weight`]
     const width=gate && Array.isArray(gate.shape) && gate.shape[0]
-    if(!Number.isInteger(width)||width<1||width>65536) throw Error('Invalid expert width')
-    layout.push({offset:cursor,words:2*width})
-    check(`${name}.gate_proj`,'F16',width,2)
-    check(`${name}.up_proj`,'BF16',width,2)
-    check(`${name}.down_proj`,'F32',2,width)
+    if(!Number.isInteger(width)||width<1||width>65536||width*h>262144) throw Error('Invalid expert width')
+    layout.push({offset:cursor,words:h*width})
+    check(`${name}.gate_proj`,'F16',width,h)
+    check(`${name}.up_proj`,'BF16',width,h)
+    check(`${name}.down_proj`,'F32',h,width)
   }
   if(cursor!==data.length) throw Error('Unexpected tensor payload length')
-  const size=data.length+48
+  const size=data.length+32+8*h
   let ptr=core.blood_alloc(size,16)>>>0
   if(!ptr) throw Error('Cannot reserve layer workspace')
   new Uint8Array(core.memory.buffer,ptr,data.length).set(data)
-  const x=ptr+data.length,scores=x+8,probs=scores+16,out=probs+16
+  const x=ptr+data.length,scores=x+4*h,probs=scores+16,out=probs+16
   function input(token) {
     if(!ptr) throw Error('Expert memory released')
-    if(!Number.isInteger(token)||!vectors[token]) throw Error('Invalid demo vector')
-    new Float32Array(core.memory.buffer,x,2).set(vectors[token])
+    if(!Number.isInteger(token)||!inputs[token]) throw Error('Invalid demo vector')
+    new Float32Array(core.memory.buffer,x,h).set(inputs[token])
   }
   function routes() {
     if(blocks) throw Error('Routing belongs to the station')
@@ -86,8 +90,8 @@ export function layer(core,bytes,blocks=null) {
     const slot=ids.indexOf(id)
     if(slot<0) throw Error('Expert not resident')
     const {offset,words}=layout[slot],g=ptr+offset
-    if(!core.layer_expert(g,words,g+2*words,words,g+4*words,2*words,x,2,out,2)) throw Error('Expert failed')
-    return Array.from(new Float32Array(core.memory.buffer,out,2))
+    if(!core.layer_expert(g,words,g+2*words,words,g+4*words,2*words,x,h,out,h)) throw Error('Expert failed')
+    return Array.from(new Float32Array(core.memory.buffer,out,h))
   }
   function release() {
     if(ptr) core.blood_free(ptr,size)

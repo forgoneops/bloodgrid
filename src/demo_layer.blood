@@ -6,7 +6,7 @@ namespace matrix
 priv struct Route { token: u64, id: u64, weight: f32 }
 @derive(std.Json)
 priv struct LayerReply { key: str, values: Vec<Vec<f32>> }
-priv struct Demo { count: u64, active: Vec<u64>, source: Vec<Tensor>, routes: Vec<Route>, frames: Vec<f32>, jobs: Vec<i32> }
+priv struct Demo { hidden: u64, inputs: Vec<Vec<f32>>, count: u64, active: Vec<u64>, source: Vec<Tensor>, routes: Vec<Route>, frames: Vec<f32>, jobs: Vec<i32> }
 
 // The public fixture is procedural. Recreate one expert on demand, never
 // retain an all-expert tensor array in the station's long-lived room.
@@ -37,7 +37,8 @@ priv fn index_layer(path: str) -> Vec<Tensor> needs { std.sys.Fs }
     let shards = Vec.new<Shard>()
     shards.push(open_shard(path)?)
     let router = lookup(shards, "demo.gate")?
-    require_valid(router.rows >= 2 && router.rows <= 64 && router.cols == 2 && router.format == 0)?
+    require_valid(router.rows >= 2 && router.rows <= 64 && router.cols >= 2 && router.cols <= 128 && router.format == 0)?
+    let hidden = router.cols
     let count = router.rows
     index.push(move router)
     let id: u64 = 0
@@ -46,9 +47,9 @@ priv fn index_layer(path: str) -> Vec<Tensor> needs { std.sys.Fs }
         let g = lookup(shards, "${prefix}.gate_proj")?
         let u = lookup(shards, "${prefix}.up_proj")?
         let down = lookup(shards, "${prefix}.down_proj")?
-        require_valid(g.rows > 0 && g.rows <= 65536 && g.cols == 2 && g.format == 1)?
-        require_valid(u.rows == g.rows && u.cols == 2 && u.format == 2)?
-        require_valid(down.rows == 2 && down.cols == g.rows && down.format == 0)?
+        require_valid(g.rows > 0 && g.rows <= 65536 && g.cols == hidden && g.rows*hidden <= 262144 && g.format == 1)?
+        require_valid(u.rows == g.rows && u.cols == hidden && u.format == 2)?
+        require_valid(down.rows == hidden && down.cols == g.rows && down.format == 0)?
         index.push(move g)
         index.push(move u)
         index.push(move down)
@@ -87,7 +88,7 @@ priv fn expert_payload(source: [Tensor], id: u64) -> Vec<u8> needs { std.sys.Fs 
     read_layer(source, 1+3*id, 3)?
 }
 
-priv fn make_demo(path: str, pages: i32, top: i32) -> Demo needs { std.sys.Fs }
+priv fn make_demo(path: str, input: str, pages: i32, top: i32) -> Demo needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let source = index_layer(path)?
     let count = if source.is_empty() { 4u64 } else { source[0].rows }
@@ -95,14 +96,26 @@ priv fn make_demo(path: str, pages: i32, top: i32) -> Demo needs { std.sys.Fs }
     let data = std.bytes.Bytes.new()
     for f in [1.0f32,0.0,0.0,1.0,-1.0,0.0,0.0,-1.0] { data.push_u32_le(f.to_bits()) }
     let router = if source.is_empty() { demo_words(data.view_of()) } else { demo_words(read_layer(source, 0, 1)?) }
-    let inputs = [2.0f32,-1.0,1.0,2.0,-2.0,1.0,-1.0,-2.0]
+    let hidden = if source.is_empty() { 2u64 } else { source[0].cols }
+    let json = "[[2,-1],[1,2],[-2,1],[-1,-2]]"
+    if !input.is_empty() {
+        let fd = std.sys.Fs.open(input, std.sys.OpenHow.Read)?
+        defer std.sys.close_quiet(move fd)
+        let size = std.sys.Fs.size(fd)?
+        require_valid(size <= 65536)?
+        json = std.text.from_utf8(std.sys.Fs.read_exact_at(fd, 0, size)?)?
+    }
+    let inputs = std.json.decode<Vec<Vec<f32>>>(json)?
+    require_valid(inputs.len() == 4)?
+    let stride = 2+2*hidden
     let routes = Vec.new<Route>()
     require_valid(top > 0 && top <= 8 && top.to_u64() <= count)?
     let total = 4*top.to_u64()
-    let frames = Vec.filled<f32>(6*total, 0.0)
+    let frames = Vec.filled<f32>(stride*total, 0.0)
     let token: u64 = 0
     while token < 4 {
-        let x = [inputs[2*token], inputs[2*token+1]]
+        let x = inputs[token]
+        require_valid(x.len() == hidden)?
         let scores = Vec.filled<f32>(count, 0.0)
         let probs = Vec.filled<f32>(count, 0.0)
         require_valid(expert_rows(router, 0, x, mut scores) == 1)?
@@ -112,14 +125,17 @@ priv fn make_demo(path: str, pages: i32, top: i32) -> Demo needs { std.sys.Fs }
             if probs[id] > 0.0 {
                 selected[id] = true
                 let w = demo_words(expert_payload(source, id)?)
-                let out = [0.0f32,0.0]
+                let out = Vec.filled<f32>(hidden, 0.0)
                 let n = w.len()/4
                 require_valid(layer_expert(w[0..n], w[n..2*n], w[2*n..4*n], x, mut out) == 1)?
-                let k = 6*routes.len()
+                let k = stride*routes.len()
                 require_valid(k < frames.len())?
                 frames[k] = probs[id]
-                frames[k+4] = out[0]
-                frames[k+5] = out[1]
+                let j: u64 = 0
+                while j < hidden {
+                    frames[k+2+hidden+j] = out[j]
+                    j = j + 1
+                }
                 routes.push(Route { token, id, weight: probs[id] })
             }
             id = id + 1
@@ -136,7 +152,7 @@ priv fn make_demo(path: str, pages: i32, top: i32) -> Demo needs { std.sys.Fs }
         id = id + 1
     }
     require_valid(pages.to_u64() <= total && (source.is_empty() || active.len() >= pages.to_u64()))?
-    Demo { count, active: move active, source: move source, routes: move routes, frames: move frames, jobs: Vec.filled<i32>(99, 0) }
+    Demo { hidden, inputs: move inputs, count, active: move active, source: move source, routes: move routes, frames: move frames, jobs: Vec.filled<i32>(99, 0) }
 }
 
 // Only the built-in fixture supports more pages than active experts.
@@ -151,7 +167,7 @@ priv fn place_layer(mut d: Demo, pages: i32) fails { std.Malformed } {
         require_valid(rank < d.active.len())?
         let replica = if d.source.is_empty() && pages > 4 && seen[id] { 4 } else { 0 }
         d.jobs[3+3*i] = (rank.to_i32()+replica) % pages
-        d.frames[6*i+1] = 0.0
+        d.frames[(2+2*d.hidden)*i+1] = 0.0
         seen[id] = true
         i = i + 1
     }
@@ -171,10 +187,11 @@ priv fn expert_shard(d: Demo, page: i32) -> Vec<u8> needs { std.sys.Fs } fails {
         if data.len() > 0 { header.push(",") }
         let prefix = "demo.experts.$id"
         let at = data.len()
+        let h = d.hidden
         let width = if d.source.is_empty() { 3u64 } else { d.source[1+3*id].rows }
-        header.push("\"${prefix}.gate_proj.weight\":{\"dtype\":\"F16\",\"shape\":[$width,2],\"data_offsets\":[$at,${at+4*width}]}")
-        header.push(",\"${prefix}.up_proj.weight\":{\"dtype\":\"BF16\",\"shape\":[$width,2],\"data_offsets\":[${at+4*width},${at+8*width}]}")
-        header.push(",\"${prefix}.down_proj.weight\":{\"dtype\":\"F32\",\"shape\":[2,$width],\"data_offsets\":[${at+8*width},${at+16*width}]}")
+        header.push("\"${prefix}.gate_proj.weight\":{\"dtype\":\"F16\",\"shape\":[$width,$h],\"data_offsets\":[$at,${at+2*h*width}]}")
+        header.push(",\"${prefix}.up_proj.weight\":{\"dtype\":\"BF16\",\"shape\":[$width,$h],\"data_offsets\":[${at+2*h*width},${at+4*h*width}]}")
+        header.push(",\"${prefix}.down_proj.weight\":{\"dtype\":\"F32\",\"shape\":[$h,$width],\"data_offsets\":[${at+4*h*width},${at+8*h*width}]}")
         data.push_bytes(expert_payload(d.source, id)?)
     }
     header.push("}")
@@ -207,11 +224,15 @@ priv fn accept_layer(mut d: Demo, page: i32, body: str) fails { std.Malformed, s
     let j: u64 = 0
     while i < d.routes.len() {
         if jobs[3+i*3] == page {
-            require_valid(j < reply.values.len() && reply.values[j].len() == 2)?
+            require_valid(j < reply.values.len() && reply.values[j].len() == d.hidden)?
             require_valid(dispatch_accept(mut jobs, i.to_i32(), page, 1) == 1)?
-            frames[i*6+1] = 1.0
-            frames[i*6+2] = reply.values[j][0]
-            frames[i*6+3] = reply.values[j][1]
+            let at = i*(2+2*d.hidden)
+            frames[at+1] = 1.0
+            let col: u64 = 0
+            while col < d.hidden {
+                frames[at+2+col] = reply.values[j][col]
+                col = col + 1
+            }
             j = j + 1
         }
         i = i + 1
@@ -222,7 +243,7 @@ priv fn accept_layer(mut d: Demo, page: i32, body: str) fails { std.Malformed, s
 }
 
 priv fn finish_layer(mut d: Demo, pages: u64, run: u64) -> str fails { std.Malformed } {
-    let output = Vec.filled<f32>(8, 0.0)
+    let output = Vec.filled<f32>(4*d.hidden, 0.0)
     let missing: i32 = 0
     let i: u64 = 0
     while i < d.routes.len() {

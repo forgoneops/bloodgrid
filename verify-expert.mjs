@@ -24,6 +24,25 @@ function shard(name,entries) {
 }
 const binary=process.env.MATRIX_NATIVE
 let compared=0, refused=0
+function batch(vectors,expected,extra=[]) {
+  const path=file('batch.json')
+  writeFileSync(path,JSON.stringify(vectors))
+  const r=spawnSync(binary,['expert','--batch','--weights',file('a.safetensors'),
+    '--weights',file('b.safetensors'),'--prefix',prefix,'--input',path,...extra],{encoding:'utf8',timeout:8000})
+  assert.ifError(r.error)
+  assert.equal(r.signal,null)
+  if(!expected) {
+    assert.notEqual(r.status,0)
+    assert.equal(r.stdout,'')
+    return
+  }
+  assert.equal(r.status,0,r.stderr)
+  const {output,reads}=JSON.parse(r.stdout)
+  assert.deepEqual(output.map(row=>row.map(Math.fround)),expected.map(row=>row.map(Math.fround)))
+  assert(reads.largest_tile<=1048576)
+  console.log('Batch FP32 parity:',JSON.stringify(reads))
+  return reads
+}
 function run(status,extra=[]) {
   const args=['expert','--weights',file('a.safetensors'),
     '--weights',file('b.safetensors'),'--prefix',prefix,'--input',file('x.json'),'--json',...extra]
@@ -100,6 +119,19 @@ try {
   assert.match(run(2,['--top-k','4']),/Invalid expert count/)
   // Pending routes must also transfer, without replaying the healthy peer.
   shard('a.safetensors',[router,...projections(0,-1),...projections(1,1)])
+  if(binary) {
+    const inputs=[[2,-1],[-1,2],[2,-1]]
+    const flags=['--top-k','2']
+    writeFileSync(file('x.json'),'[-1,2]')
+    const other=run(0,flags)
+    writeFileSync(file('x.json'),'[2,-1]')
+    const reads=batch(inputs,[routed.output,other.output,routed.output],flags)
+    assert.equal(reads.experts,3)
+    assert.equal(reads.tensor_bytes,24+3*48)
+    assert.equal(reads.separate_bytes,3*(24+2*48))
+    batch([[2,-1],[0]],null,flags)
+    batch(Array(17).fill([2,-1]),null,flags)
+  }
   const three=run(0,['--top-k','3'])
   const resumed=run(0,['--top-k','3','--pipes','--fail','A'])
   assert.deepEqual(resumed.output,three.output)
@@ -120,6 +152,12 @@ try {
   shard('b.safetensors',[['down','F32',[width,width],weights]])
   writeFileSync(file('x.json'),JSON.stringify(Array(width).fill(1)))
   const tiled=run(0)
+  if(binary) {
+    const reads=batch(Array(2).fill(Array(width).fill(1)),[tiled.output,tiled.output])
+    assert.equal(reads.tiles,6)
+    assert.equal(reads.tensor_bytes,3*width*width*4)
+    assert.equal(reads.separate_bytes,2*reads.tensor_bytes)
+  }
   assert.deepEqual(run(0,['--pipes']).output,tiled.output)
   assert(Math.abs(tiled.output[0]-silu(1))<1e-6 && Math.abs(tiled.output.at(-1)-silu(-1))<1e-6)
   assert(tiled.output.slice(1,-1).every(v=>v===0))

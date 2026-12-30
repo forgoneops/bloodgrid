@@ -139,6 +139,16 @@ Use your own trusted, immutable local shards. Example for a normalized top-2 lay
 
 For one expert, omit `--top-k` and supply the specific expert prefix, such as `model.layers.0.mlp.experts.2`. The input file contains a single JSON array of numbers, not text or token IDs. Success prints a JSON object with `verdict` and `output`. Invalid input or I/O errors return nonzero without a partial vector. The native reader checks selected tensor dimensions, offsets, precision, and duplicates across shards. It is not a full file validator. It keeps file headers in memory, reopens shards for the active projections and reads up to 1 MiB per tile plus a decoded word buffer. Do not modify the files during a run.
 
+For a local batch, use `--batch` and supply a JSON array of 1 to 16 equal-width input vectors instead of a single vector. The input file is still limited to 4 MiB. For example, a layer of hidden width 2 can accept `[[2,-1],[-1,2],[2,-1]]`:
+
+```sh
+./matrix expert --batch --weights part1.safetensors --weights part2.safetensors --prefix model.layers.0.mlp --top-k 2 --input private/batch.json
+```
+
+Blood reads each router tile once, groups inputs by selected expert, then reads each required projection tile once for all matching inputs. Unselected experts are not opened for tensor reads. Output rows preserve input order, including repeated inputs. This is a local layer operation, not token generation or browser distribution. Larger batches increase activation memory; the 1 MiB tile limit is not a process memory limit.
+
+The native JSON `reads` object counts tensor payload bytes requested successfully (`tensor_bytes`), a calculated baseline for independent vector runs (`separate_bytes`), tile count, largest tile in bytes and distinct experts used. Counts exclude headers, input vectors, filesystem caching and OS read-ahead. They are not measurements of physical disk traffic or latency.
+
 To compare native and WebAssembly execution using disposable synthetic shards, run `MATRIX_NATIVE=./matrix node verify-expert.mjs`. Node is needed for this cross-check, not for native inference. The test compares the output after rounding the JSON numbers to FP32. The native build has been exercised on Linux x86-64, not on macOS. The browser bindings and multi-process SafeTensors path (`expert --pipes`) still use JavaScript.
 
 ## Local SafeTensors experts

@@ -2,7 +2,7 @@
 
 Run a tiny sparse computation across browser tabs, then close one and see which work the station recovers. The same Blood module runs on the station, in child processes and in the browser. The browser does not need an app, a login or a connection to a cloud service.
 
-**Scope:** browser rounds use generated inputs and coefficients. A separate [local command](#local-safetensors-experts) can run one bias-free expert or a routed expert layer from your own SafeTensors files. It does not extend system RAM, run a trained language model or benchmark phones. By default the coordinator computes a reference for every block. Verification costs work; this is not a speedup claim.
+**Scope:** browser rounds use generated inputs and coefficients. A separate [local command](#local-safetensors-experts) can run one bias-free expert or a routed expert layer from your own SafeTensors files. The [native dense decoder](#native-dense-decoder) is separate from the browser MoE demo. Neither extends system RAM or benchmarks phones. By default the coordinator computes a reference for every block. Verification costs work; this is not a speedup claim.
 
 <img src="docs/phone.png" width="290" alt="The phone layout with four copper strands and the Join this round button">
 
@@ -81,6 +81,20 @@ BLOOD_JOBS=1 blood build matrix.main --opt 1 --offline -o matrix
 ```
 
 These are simulations, not device probes. All output is JSON. A successful simulation exits 0; a valid NO-GO exits 1 and includes the reason. Invalid arguments produce an error, not a capacity verdict. `src/placement.blood` supplies one allocation and failover implementation for native and Wasm targets. Run `MATRIX_NATIVE=./matrix node verify.mjs` to compare complete JSON records and exit codes, including missing replicas and durations beyond 32 bits.
+
+### Native dense decoder
+
+```sh
+./matrix llama MODEL.bin TOKENIZER.bin 'Once upon a time' 12
+```
+
+Supply trusted, matching local files. The positional arguments are a legacy llama2.c v0 binary, its binary tokenizer, a nonempty UTF-8 prompt (up to 256 bytes), and a limit of 1–128 generated tokens. This command runs locally in Blood. It does not fetch files, fit a readout, invoke a Python runtime, or distribute work to browsers.
+
+The supported subset uses a seven-int little-endian header, positive vocabulary size (tied classifier), F32 tensors and both legacy rotary tables present. The decoder computes interleaved RoPE with base 10000, RMSNorm, causal multi-head or grouped-query attention with a per-layer KV cache, residuals and dense SwiGLU. The tokenizer uses the legacy score-based merge format, BOS 1, EOS 2, a dummy leading space and byte fallback at ID 3. Use the original matching tokenizer; no Unicode normalization is applied. GGUF, quantized weights, untied classifiers and modern versioned formats are not supported.
+
+JSON includes `prompt_ids`, greedy `generated` IDs, winning raw `logits` per step, `stop` and `completion`. BOS or EOS stops generation. Completion concatenates vocabulary pieces; byte escapes remain literal. Limits: model 128 MiB, tokenizer 8 MiB, at most 32 layers and context 8192. The model loads into RAM and raw and decoded buffers can coexist. This is not a streaming implementation.
+
+The initial numerical check used a synthetic two-layer, two-query-head, one-KV-head fixture against an independent full-prefix NumPy calculation. It checks tokenization and arithmetic, not compatibility with any particular trained checkpoint or language quality.
 
 ### Local character generation
 

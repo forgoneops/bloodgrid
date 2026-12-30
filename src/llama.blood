@@ -1,0 +1,239 @@
+namespace matrix
+
+// Legacy llama2.c v0: little-endian F32, tied classifier, interleaved RoPE.
+priv struct Tiny { d: u64, h: u64, layers: u64, heads: u64, kv: u64, vocab: u64, context: u64, w: Vec<f32> }
+priv struct Lex { pieces: Vec<str>, scores: Vec<f32>, ids: std.Map<str,u64> }
+@derive(std.Json)
+priv struct TinyReport { prompt_ids: Vec<u64>, generated: Vec<u64>, completion: str, stop: str, logits: Vec<f32> }
+
+priv fn tiny_read(path: str, cap: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    require_valid(size >= 4 && size <= cap)?
+    std.sys.Fs.read_exact_at(fd, 0, size)?
+}
+priv fn tiny_model(data: [u8]) -> Tiny fails { std.Malformed } {
+    require_valid(data.len() >= 28)?
+    let d = std.bytes.load_u32_le(data,0).to_u64()
+    let h = std.bytes.load_u32_le(data,4).to_u64()
+    let layers = std.bytes.load_u32_le(data,8).to_u64()
+    let heads = std.bytes.load_u32_le(data,12).to_u64()
+    let groups = std.bytes.load_u32_le(data,16).to_u64()
+    let vocab = std.bytes.load_u32_le(data,20).to_u64()
+    let context = std.bytes.load_u32_le(data,24).to_u64()
+    require_valid(d >= 2 && d <= 2048 && h > 0 && h <= 8192 && layers > 0 && layers <= 32)?
+    require_valid(heads > 0 && groups > 0 && heads%groups == 0 && d%heads == 0 && (d/heads)%2 == 0)?
+    require_valid(vocab >= 4 && vocab <= 65536 && context > 0 && context <= 8192)?
+    let kv = groups*(d/heads)
+    let count = vocab*d+layers*(2*d+2*d*d+2*d*kv+3*d*h)+d+context*(d/heads)
+    require_valid(data.len() == 28+4*count)?
+    let w = Vec.filled<f32>(count,0.0)
+    let i: u64 = 0
+    while i < count {
+        w[i] = std.f32.from_bits(std.bytes.load_u32_le(data,28+i*4))
+        require_valid(std.f32.is_finite(w[i]))?
+        i = i+1
+    }
+    Tiny { d,h,layers,heads,kv,vocab,context,w: move w }
+}
+priv fn tiny_lex(data: [u8], vocab: u64) -> Lex fails { std.Malformed } {
+    let maxlen = std.bytes.load_u32_le(data,0).to_u64()
+    require_valid(maxlen > 0 && maxlen <= 4096)?
+    let pieces = Vec.new<str>()
+    let scores = Vec.new<f32>()
+    let ids = std.Map.new<str,u64>()
+    let at: u64 = 4
+    while pieces.len() < vocab {
+        require_valid(at+8 <= data.len())?
+        let score = std.f32.from_bits(std.bytes.load_u32_le(data,at))
+        let n = std.bytes.load_u32_le(data,at+4).to_u64()
+        at = at+8
+        require_valid(std.f32.is_finite(score) && n > 0 && n <= maxlen && at+n <= data.len())?
+        let piece = std.text.from_utf8_slice(data[at..at+n])?
+        require_valid(ids.get_cloned_str(piece) is .None)?
+        ids.insert(piece.clone(), pieces.len())
+        pieces.push(move piece)
+        scores.push(score)
+        at = at+n
+    }
+    require_valid(at == data.len())?
+    Lex { pieces: move pieces, scores: move scores, ids: move ids }
+}
+priv fn tiny_encode(lex: Lex, prompt: str) -> Vec<u64> fails { std.Malformed } {
+    require_valid(prompt.len() > 0 && prompt.len() <= 256)?
+    let tokens = Vec.new<u64>()
+    tokens.push(1)
+    let text = " $prompt"
+    let i: u64 = 0
+    while i < text.len() {
+        let start = i
+        i = i+1
+        while i < text.len() && text.byte(i) >= 128 && text.byte(i) < 192 { i = i+1 }
+        let piece = text[start..i].clone()
+        if lex.ids.get_cloned_str(piece) is .Some(id) { tokens.push(id) }
+        else {
+            require_valid(lex.pieces.len() >= 259)?
+            let j = start
+            while j < i { tokens.push(text.byte(j).to_u64()+3); j = j+1 }
+        }
+    }
+    while tokens.len() > 2 {
+        let best: u64 = 0
+        let chosen: u64 = 0
+        let peak: f32 = -1.0e30
+        i = 1
+        while i+1 < tokens.len() {
+            let left = lex.pieces[tokens[i]]
+            let right = lex.pieces[tokens[i+1]]
+            if lex.ids.get_cloned_str("$left$right") is .Some(id) {
+                if lex.scores[id] > peak { peak = lex.scores[id]; best = i; chosen = id }
+            }
+            i = i+1
+        }
+        if best == 0 { break }
+        tokens[best] = chosen
+        i = best+1
+        while i+1 < tokens.len() { tokens[i] = tokens[i+1]; i = i+1 }
+        let _ = tokens.try_pop()
+    }
+    tokens
+}
+
+priv fn tiny_mat(w: [f32], base: u64, x: [f32], rows: u64) -> Vec<f32> fails { std.Malformed } {
+    let y = Vec.filled<f32>(rows,0.0)
+    let i: u64 = 0
+    while i < rows {
+        let j: u64 = 0
+        let sum: f32 = 0.0
+        while j < x.len() { sum = sum+w[base+i*x.len()+j]*x[j]; j = j+1 }
+        require_valid(std.f32.is_finite(sum))?
+        y[i] = sum
+        i = i+1
+    }
+    y
+}
+priv fn tiny_norm(w: [f32], base: u64, x: [f32]) -> Vec<f32> {
+    let sum: f32 = 0.0
+    for v in x { sum = sum+v*v }
+    let scale = 1.0/std.f32.sqrt(sum/x.len().to_f32()+0.00001)
+    let y = Vec.new<f32>()
+    for v in x { y.push(w[base+y.len()]*scale*v) }
+    y
+}
+priv fn rotate_pairs(mut x: [f32], width: u64, pos: u64) {
+    let i: u64 = 0
+    while i < x.len() {
+        let angle = pos.to_f64()/std.f64.pow(10000.0,(i%width).to_f64()/width.to_f64())
+        let c = std.f64.cos(angle).to_f32()
+        let s = std.f64.sin(angle).to_f32()
+        let a = x[i]
+        let b = x[i+1]
+        x[i] = a*c-b*s
+        x[i+1] = a*s+b*c
+        i = i+2
+    }
+}
+priv fn tiny_attention(m: Tiny, ctx: Context, q: [f32]) -> Vec<f32> {
+    let width = m.d/m.heads
+    let out = Vec.filled<f32>(m.d,0.0)
+    let head: u64 = 0
+    while head < m.heads {
+        let k = head/(m.d/m.kv)*width
+        let scores = Vec.new<f32>()
+        let peak: f32 = -1.0e30
+        for key in ctx.keys {
+            let sum: f32 = 0.0
+            let j: u64 = 0
+            while j < width { sum = sum+q[head*width+j]*key[k+j]; j = j+1 }
+            sum = sum/std.f32.sqrt(width.to_f32())
+            if sum > peak { peak = sum }
+            scores.push(sum)
+        }
+        let denom: f32 = 0.0
+        for score in scores { denom = denom+std.f32.exp(score-peak) }
+        let t: u64 = 0
+        while t < scores.len() {
+            let prob = std.f32.exp(scores[t]-peak)/denom
+            let j: u64 = 0
+            while j < width {
+                let a = head*width+j
+                out[a] = out[a]+prob*ctx.values[t][k+j]
+                j = j+1
+            }
+            t = t+1
+        }
+        head = head+1
+    }
+    out
+}
+priv fn tiny_forward(m: Tiny, mut cache: Vec<Context>, token: u64, predict: bool) -> Vec<f32> fails { std.Malformed } {
+    let d = m.d
+    let h = m.h
+    let l = m.layers
+    let a = m.vocab*d
+    let q0 = a+l*d
+    let k0 = q0+l*d*d
+    let v0 = k0+l*m.kv*d
+    let o0 = v0+l*m.kv*d
+    let f = o0+l*d*d
+    let g = f+l*d
+    let x = Vec.new<f32>()
+    while x.len() < d { x.push(m.w[token*d+x.len()]) }
+    let i: u64 = 0
+    while i < l {
+        let norm = tiny_norm(m.w,a+i*d,x)
+        let q = tiny_mat(m.w,q0+i*d*d,norm,d)?
+        let k = tiny_mat(m.w,k0+i*m.kv*d,norm,m.kv)?
+        let pos = cache[i].keys.len()
+        rotate_pairs(mut q,d/m.heads,pos)
+        rotate_pairs(mut k,d/m.heads,pos)
+        cache[i].keys.push(move k)
+        cache[i].values.push(tiny_mat(m.w,v0+i*m.kv*d,norm,m.kv)?)
+        let att = tiny_attention(m,cache[i],q)
+        require_valid(expert_add(mut x,tiny_mat(m.w,o0+i*d*d,att,d)?,1.0) == 1)?
+        let input = tiny_norm(m.w,f+i*d,x)
+        let gate = tiny_mat(m.w,g+i*h*d,input,h)?
+        let up = tiny_mat(m.w,g+(2*l+i)*h*d,input,h)?
+        require_valid(expert_activate(mut gate,up) == 1)?
+        require_valid(expert_add(mut x,tiny_mat(m.w,g+(l+i)*h*d,gate,d)?,1.0) == 1)?
+        i = i+1
+    }
+    if !predict { return Vec.new<f32>() }
+    tiny_mat(m.w,0,tiny_norm(m.w,g+3*l*h*d,x),m.vocab)?
+}
+
+priv fn llama(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.Malformed, std.sys.IoError, std.Overflow } {
+    require_valid(args.len() == 5)?
+    let steps = std.num.parse_u64(args[4])?
+    require_valid(steps >= 1 && steps <= 128)?
+    let model = tiny_model(tiny_read(args[1],134217728)?)?
+    let lex = tiny_lex(tiny_read(args[2],8388608)?,model.vocab)?
+    let prompt = tiny_encode(lex,args[3])?
+    require_valid(prompt.len()+steps-1 <= model.context)?
+    let cache = Vec.new<Context>()
+    while cache.len() < model.layers { cache.push(fresh_context()) }
+    let generated = Vec.new<u64>()
+    let completion = ""
+    let stop = "limit"
+    let logits = Vec.new<f32>()
+    let pos: u64 = 0
+    let token: u64 = 1
+    while generated.len() < steps {
+        if pos < prompt.len() { token = prompt[pos] }
+        let scores = tiny_forward(model, mut cache, token, pos+1 >= prompt.len())?
+        pos = pos+1
+        if scores.is_empty() { continue }
+        let j: u64 = 1
+        token = 0
+        while j < scores.len() { if scores[j] > scores[token] { token = j }; j = j+1 }
+        logits.push(scores[token])
+        generated.push(token)
+        if token == 1 || token == 2 { stop = "eos"; break }
+        completion.push(lex.pieces[token])
+    }
+    let report = TinyReport { prompt_ids: move prompt, generated: move generated, completion: move completion, stop, logits: move logits }
+    let json = std.json.encode(report)
+    std.sys.Stdio.write_out("$json\n")?
+    0
+}

@@ -1,0 +1,58 @@
+# CAESAR MATRIX
+
+Run a tiny sparse computation across browser tabs, then close one and see which work the station recovers. The same Blood module runs on the station, in child processes and in the browser. The browser does not need an app, a login or a connection to a cloud service.
+
+**Scope:** a fault-tolerance lab with generated inputs and coefficients. It does not extend system RAM, run a trained language model or benchmark phones. The coordinator computes a reference for every block. Verification costs work; this is not a speedup claim.
+
+<img src="docs/phone.png" width="290" alt="The phone layout with four copper strands and the Join this round button">
+
+Browser preview at 375 CSS pixels, not an iPhone capture.
+
+## Start here
+
+Use Node.js 22+ on a computer. No npm install. The compiled `matrix.wasm` is included.
+
+```sh
+git clone https://github.com/forgoneops/caesar-matrix.git
+cd caesar-matrix
+node matrix.mjs serve
+```
+
+Open the **full private link** printed in the terminal. Tap **Join this round**. Expect **Results match** and four remote blocks. Expand **View calculation** to see your projections and the mixed output. The terminal prints the group record. Stop with Ctrl+C. The default listener accepts connections only from this computer.
+
+### Use an iPhone with stock iOS
+
+1. On a private, trusted Wi-Fi network, replace the example address with the computer's own LAN IPv4 address. Run `node matrix.mjs serve --host 192.168.1.25`. This explicitly opens a listener on that interface, not on all interfaces.
+2. Open the full printed link in Safari, including the fragment after `#`. Keep it private. Each page loads the same WebAssembly and checks one known answer locally before enabling the button.
+3. Tap together on up to eight pages within 1.5 seconds. Each receives four projections. Keep Safari visible and the phone unlocked. Locking a phone or switching apps may interrupt work. Missing or incorrect blocks use the station copy after a 3.5 second deadline or when everyone replies. A late ticket cannot change a committed result.
+4. Check `participants`, `remote`, `recovered`, `correct` and `commits` on the computer. These are pages, not verified hardware identities. A recovered result does not mean all devices finished. A single page can also run the entire exercise.
+
+This path targets foreground Safari with WebAssembly, Fetch and AbortController. It uses no jailbreak, signed native binary, GPU, shared memory or background service. Physical iPhone compatibility is unverified. Older WebKit builds may reject the module. Use the startup check rather than assuming a model is supported. See [WebKit on Wasm](https://webkit.org/blog/7691/webassembly/) and [power use](https://webkit.org/blog/8970/how-web-content-can-affect-power-usage/).
+
+**Trust boundary:** This is plain HTTP. The link fragment supplies a temporary bearer value, not encryption. A network observer can read requests and interfere with them. Use only a trusted isolated network, no port forwarding, no sensitive data. Restart to invalidate links. The station serves a fixed asset list and accepts numeric results, not programs. It does not persist sessions. Anyone with the link can join rounds while it runs.
+
+## Command line
+
+```sh
+node matrix.mjs demo --json
+node matrix.mjs run --lost 0 --unready 1 --json
+node matrix.mjs run --donor pc:3000:600:3 --donor laptop:2600:500:6 --lost pc
+node matrix.mjs ipc --fail A --timeout-ms 3000 --json
+node verify.mjs
+```
+
+- `demo` succeeds when recovery succeeds and both negative controls fail as expected. `run` takes repeated `ID:TOTAL_MIB:RESERVE_MIB:COMPUTE_MS` donors. Slots are rounded down per donor. Every block has two different owners. The default target is 2048 MiB, block size 256 MiB, budget 100 ms. Simulated serial time adds 2 ms per block for transport. There is no allocation of gigabytes.
+- `ipc` uses two real Node child processes and anonymous pipes. Use `--fail none`, `A` or `B`. The selected process exits with code 73 halfway through a projection in wave two. Its surviving peer retries the outstanding block at a new generation. A stale completion and duplicates are injected at admission. Expected vector: `[-830,136,733,-199]`. `single_ns` measures the reference, `job_ns` includes child startup, `recovery_ns` starts after observing the failed wave, `total_ipc_ns` includes cleanup. The job timeout excludes cleanup. These small wall times are not comparable to network throughput.
+- `run` and `ipc` exit 0 for GO, 1 for NO-GO, 2 for invalid options. Each JSON record is for a single coordinator lifetime. Exactly once means one accepted value per block and one final commit, not exactly one execution or durability across host restarts.
+- `verify.mjs` exercises placement and reserves, both process failures, timeout cleanup, and eight loopback HTTP clients including a lost client and an incorrect answer. It does not emulate Safari.
+
+## Source and build
+
+`src/matrix.blood` owns placement, routing, admission, the cost model, two-of-four gating, integer dot products and mixing. `engine.mjs` owns host collections; JavaScript hosts handle CLI, clocks, child processes, HTTP, DOM and browser lifecycle. Every projection is a 256-term dot product. Adjacent pairs use distinct experts for the same input; the station mixes them with weights 2 and 1. This is a toy layer, not a trained router. No Python runtime is required.
+
+Rebuild with [Blood](https://github.com/anomalyco/blood) 0.0.26, Clang with wasm32 support and `wasm-ld` on PATH (or set `BLOOD_WASM_LD` to its absolute path):
+
+```sh
+BLOOD_JOBS=1 blood build --opt 1 --offline --target wasm32-unknown-unknown --emit cdylib -o matrix.wasm
+node verify.mjs
+```

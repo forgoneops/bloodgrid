@@ -1,0 +1,13 @@
+*{box-sizing:border-box}html{background:#101114;color:#f5f2ea;font:100% -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color-scheme:dark}
+body{margin:0}main{max-width:65rem;margin:auto;padding:1.6rem 6%;padding-top:max(1.6rem,env(safe-area-inset-top));padding-bottom:max(1.5rem,env(safe-area-inset-bottom))}
+header,small,footer,dt{font-weight:550;letter-spacing:.08em;font-size:.75rem}
+header{display:flex;align-items:center}header svg{margin-right:.85rem;color:#ff876b}strong{margin-left:.5em;color:#babac2}
+section{margin:auto;min-height:77vh;display:flex;align-items:center;justify-content:space-between}.art{width:50%;background:radial-gradient(ellipse,#75291f44,transparent 68%)}.copy{width:44%}
+#loom{display:block;width:100%;overflow:visible}path.thread{stroke:#ff876b;stroke-width:1;fill:none}body[data-mode=busy] .thread{stroke-dasharray:12 9;animation:travel 1.6s linear infinite}body[data-mode=done] .thread{stroke:#91dec7}
+@keyframes travel{to{stroke-dashoffset:-84}}@media(prefers-reduced-motion:reduce){body[data-mode=busy] .thread{animation:none}}
+small{color:#ff997e}h1{font-size:3rem;font-size:clamp(2.4rem,5vw,4rem);line-height:1.02;letter-spacing:-.052em;margin:.38em 0;font-weight:650}p{line-height:1.5;color:#c4c4ca;margin:.6em 0 1.25em}
+dl{display:flex;justify-content:space-between;border-top:1px solid #39393e;padding-top:1em;margin:1.4em 0;flex-wrap:wrap}dt,footer{letter-spacing:0;color:#b8b8c2}dd{font-variant-numeric:tabular-nums;margin:.3em 0;font-size:1.16rem}
+button{border:none;background:#ff967b;color:#241311;width:100%;font:600 1.06rem -apple-system,BlinkMacSystemFont,sans-serif;min-height:3.55rem;border-radius:1.2rem;cursor:pointer}button:disabled{background:#424247;color:white;cursor:default}button:focus-visible,summary:focus-visible{outline:3px solid white;outline-offset:4px}
+#status{font-size:.875rem;min-height:2.9em}footer{text-align:center;margin-top:1rem}summary{cursor:pointer;min-height:44px;padding:.65rem 0}output{display:block;overflow-wrap:anywhere;line-height:1.5}
+@media(max-width:750px){section{display:block;min-height:0}.copy{width:100%;max-width:28rem;margin:auto}.art{width:68%;max-width:18rem;margin:0 auto}h1{font-size:2.55rem}dl{margin:1rem 0}main{max-width:32rem}}
+@media(max-height:700px) and (max-width:750px){.art{width:46%}h1{font-size:2rem}main{padding-top:1rem}}

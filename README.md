@@ -1,4 +1,24 @@
-# CAESAR MATRIX
+<p align="center">
+  <img src="assets/logo-icon.png" width="128" height="128" alt="CAESAR MATRIX emblem: isometric 3x3 obsidian-and-glass distributed compute hypercube with crimson laser conduits inside an asymmetric 45-degree chamfered CNC square frame" />
+</p>
+
+<h1 align="center">CAESAR MATRIX</h1>
+
+<p align="center">
+  <b>Replicated expert computation in Blood and WebAssembly — a zero-dependency fault-tolerance lab for spare devices.</b><br>
+  Run sparse MoE &amp; verified projections across browser tabs or native Blood stations, drop a node mid-flight, and watch the coordinator recover deterministically.
+</p>
+
+<p align="center">
+  <a href="https://github.com/build-on-blood/awesome-blood"><img alt="Written in Blood" src="https://raw.githubusercontent.com/build-on-blood/brand-kit/main/bob-brand-kit/badges/written-in-blood.svg"></a>
+  <img alt="Blood + WebAssembly" src="https://img.shields.io/badge/Blood%20%2B-WebAssembly-DC1F3A?style=flat-square">
+  <img alt="Zero Dependencies" src="https://img.shields.io/badge/npm%20deps-0-2E8B57?style=flat-square">
+  <img alt="Scythed UI" src="https://img.shields.io/badge/UI-Scythed%20WebGL2%20(Grade%20A)-090909?style=flat-square&labelColor=80031F">
+</p>
+
+<p align="center">
+  <img src="docs/scythed-ui.png" width="100%" alt="CAESAR MATRIX Scythed WebGL2 UI: obsidian-crimson 35mm film-grain backdrop, asymmetric 45-degree chamfered panels, and live Wasm expert topology">
+</p>
 
 Run a tiny sparse computation across browser tabs, then close one and see which work the station recovers. The same Blood module runs on the station, in child processes and in the browser. The browser does not need an app, a login or a connection to a cloud service.
 

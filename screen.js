@@ -287,3 +287,43 @@ start.onclick=async()=>{
   } catch(e) {phase('error','Offline');start.textContent='Not connected';el('status').textContent=e.message}
   finally {if(!start.disabled) phase('ready','Ready')}
 })();
+
+// Scythed WebGL2 Ambient Shader: 35mm obsidian film-grain + pointer-reactive crimson halo (pauses when hidden / reduced-motion safe)
+(function initScythedShader() {
+  const cv = document.getElementById('neo-bg');
+  if (!cv) return;
+  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const gl = cv.getContext('webgl2', { alpha: true, antialias: false, depth: false, powerPreference: 'low-power' });
+  if (!gl) return;
+  const vsSrc = '#version 300 es\nin vec2 a_pos;void main(){gl_Position=vec4(a_pos,0.0,1.0);}';
+  const fsSrc = '#version 300 es\nprecision mediump float;uniform vec2 u_res;uniform vec2 u_mouse;uniform float u_time;out vec4 o;float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453123);}float n(vec2 p){vec2 i=floor(p),f=fract(p),u=f*f*(3.0-2.0*f);return mix(mix(h(i),h(i+vec2(1.0,0.0)),u.x),mix(h(i+vec2(0.0,1.0)),h(i+vec2(1.0,1.0)),u.x),u.y);}void main(){vec2 uv=gl_FragCoord.xy/u_res;float asp=u_res.x/max(u_res.y,1.0);vec2 d=(uv-u_mouse)*vec2(asp,1.0);float halo=exp(-dot(d,d)*6.5)*0.11;float sm=n(uv*vec2(3.2,2.4)+vec2(u_time*0.04,-u_time*0.025))*0.045;float gr=(h(gl_FragCoord.xy+fract(u_time)*19.0)-0.5)*0.036;float sc=sin(gl_FragCoord.y*1.5708)*0.012;vec3 base=vec3(0.035,0.035,0.037)+vec3(sm*0.9,sm*0.2,sm*0.28);vec3 cr=vec3(0.863,0.122,0.227)*(halo+sm*0.55);o=vec4(clamp(base+cr+gr-sc,0.0,1.0),1.0);}';
+  function sh(t, s) { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); return gl.getShaderParameter(x, gl.COMPILE_STATUS) ? x : null; }
+  const vs = sh(gl.VERTEX_SHADER, vsSrc), fs = sh(gl.FRAGMENT_SHADER, fsSrc);
+  if (!vs || !fs) return;
+  const pr = gl.createProgram(); gl.attachShader(pr, vs); gl.attachShader(pr, fs); gl.linkProgram(pr);
+  if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) return;
+  const bf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+  const lc = gl.getAttribLocation(pr, 'a_pos'); gl.enableVertexAttribArray(lc); gl.vertexAttribPointer(lc, 2, gl.FLOAT, false, 0, 0);
+  gl.useProgram(pr);
+  const uR = gl.getUniformLocation(pr, 'u_res'), uM = gl.getUniformLocation(pr, 'u_mouse'), uT = gl.getUniformLocation(pr, 'u_time');
+  let tx = 0.84, ty = 0.9, mx = tx, my = ty, raf = 0;
+  function rz() {
+    const d = Math.min(window.devicePixelRatio || 1, 1.5);
+    cv.width = Math.max(1, Math.floor(window.innerWidth * d));
+    cv.height = Math.max(1, Math.floor(window.innerHeight * d));
+    gl.viewport(0, 0, cv.width, cv.height);
+  }
+  window.addEventListener('resize', rz, { passive: true });
+  window.addEventListener('pointermove', e => { tx = e.clientX / Math.max(window.innerWidth, 1); ty = 1 - e.clientY / Math.max(window.innerHeight, 1); }, { passive: true });
+  rz();
+  function fr(ts) {
+    if (document.hidden) { raf = 0; return; }
+    mx += (tx - mx) * 0.06; my += (ty - my) * 0.06;
+    gl.uniform2f(uR, cv.width, cv.height); gl.uniform2f(uM, mx, my); gl.uniform1f(uT, ts * 0.001);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    if (!reduced) raf = requestAnimationFrame(fr);
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && !reduced && !raf) raf = requestAnimationFrame(fr); });
+  raf = requestAnimationFrame(fr);
+})();

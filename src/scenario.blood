@@ -1,0 +1,146 @@
+namespace matrix
+
+@derive(std.Json)
+priv struct Donor { id: str, total: i32, reserve: i32, ms: i32, slots: i32, used: i32 }
+@derive(std.Json)
+priv struct Transfer { block: u64, destination: str }
+@derive(std.Json)
+priv struct Event { block: u64, epoch: i32, sender: i32, status: str }
+@derive(std.Json)
+priv struct Scenario {
+    scope: str, donors: Vec<Donor>, pairs: Vec<Vec<i32>>, target_mib: i32, capacity_mib: i32,
+    block_mib: i32, budget_ms: i32, lost: str, verdict: str, reason: str, commits: i32,
+    missing: Vec<u64>, rerouted: Vec<Transfer>,
+    @std.Json(omit_empty) events: Option<Vec<Event>>,
+    @std.Json(omit_empty) remote_ms: Option<i64>,
+}
+
+priv fn defaults_native() -> Vec<str> {
+    "0:1536:512:3 1:1024:256:3 2:1280:512:3 3:768:256:9 4:1024:512:9 5:512:256:9 6:768:512:9 7:512:400:9".split(" ")
+}
+
+priv fn numeric(s: str, positive: bool) -> i32 fails { std.Malformed, std.Overflow } {
+    require_valid(s.len() > 0 && s.len() <= (if positive { 9u64 } else { 8u64 }))?
+    let i: u64 = 0
+    while i < s.len() {
+        require_valid(s.byte(i) >= 48 && s.byte(i) <= 57)?
+        i = i + 1
+    }
+    let n = std.num.parse_u64(s)?
+    require_valid(n <= 100000000 && (!positive || s.byte(0) != 48))?
+    n.to_i32()
+}
+
+priv fn scenario(spec: [str], lost: str, cold: [str], target: i32, size: i32, budget: i32) -> Scenario
+    fails { std.Malformed, std.Overflow } {
+    require_valid(spec.len() >= 1 && spec.len() <= 9)?
+    let ids = Vec.new<str>()
+    let pool = Vec.new<i32>()
+    let failed: i32 = if lost == "" { 0 } else { -1 }
+    for item in spec {
+        let fields = item.split(":")
+        require_valid(fields.len() == 4)?
+        let id = fields[0]
+        require_valid(id.len() >= 1 && id.len() <= 32 && !ids.contains(id))?
+        let j: u64 = 0
+        while j < id.len() {
+            let b = id.byte(j)
+            require_valid((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95)?
+            j = j + 1
+        }
+        if id == lost { failed = ids.len().to_i32() }
+        ids.push(id.clone())
+        pool.push(numeric(fields[1], false)?)
+        pool.push(numeric(fields[2], false)?)
+        pool.push(numeric(fields[3], false)?)
+        let ready: i32 = 1
+        for name in cold { if name == id { ready = 0 } }
+        pool.push(ready)
+    }
+    for name in cold { require_valid(ids.contains(name))? }
+    let count = (target + size - 1) / size
+    require_valid(count <= 4096)?
+    let out = Vec.filled<i32>(22 + 3*count.to_u64(), 0)
+    let code = placement(pool, target, size, budget, failed, mut out)
+    require_valid(code >= 0)?
+    let donors = Vec.new<Donor>()
+    let i: u64 = 0
+    while i < ids.len() {
+        donors.push(Donor { id: ids[i].clone(), total: pool[4*i], reserve: pool[4*i+1], ms: pool[4*i+2], slots: out[4+2*i], used: out[5+2*i] })
+        i = i + 1
+    }
+    let pairs = Vec.new<Vec<i32>>()
+    let missing = Vec.new<u64>()
+    let transfers = Vec.new<Transfer>()
+    let events = Vec.new<Event>()
+    i = 0
+    while i < out[1].to_u64() {
+        let k = 22 + 3*i
+        let a = out[k]
+        let owner = out[k+2]
+        let pair_ids = Vec.new<i32>()
+        pair_ids.push(a)
+        pair_ids.push(out[k+1])
+        pairs.push(move pair_ids)
+        events.push(Event { block: i, epoch: 1, sender: a, status: "stale" })
+        if owner < 0 {
+            missing.push(i)
+        } else {
+            if owner != a { transfers.push(Transfer { block: i, destination: ids[owner.to_u64()].clone() }) }
+            events.push(Event { block: i, epoch: 2, sender: owner, status: "accepted" })
+            events.push(Event { block: i, epoch: 2, sender: owner, status: "duplicate" })
+        }
+        i = i + 1
+    }
+    let committed = code == 0 || code == 3
+    let reason = match code { 0 => "complete", 1 => "insufficient_capacity", 2 => "no_ready_replica", _ => "over_budget" }
+    Scenario { scope: "synthetic", donors: move donors, pairs: move pairs, target_mib: target, capacity_mib: out[0],
+        block_mib: size, budget_ms: budget, lost: ids[failed.to_u64()].clone(), verdict: if code == 0 { "GO" } else { "NO-GO" },
+        reason, commits: if committed { 1 } else { 0 }, missing: move missing, rerouted: move transfers,
+        events: if code == 1 { .None } else { .Some(move events) },
+        remote_ms: if committed { .Some(out[2].to_i64()*1000000 + out[3].to_i64()) } else { .None } }
+}
+
+priv fn capacity_cli(args: [str]) -> u8 needs { std.sys.Stdio } fails { std.Malformed, std.Overflow, std.sys.IoError } {
+    let spec = Vec.new<str>()
+    let cold = Vec.new<str>()
+    let lost = ""
+    let target: i32 = 2048
+    let size: i32 = 256
+    let budget: i32 = 100
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i]
+        i = i + 1
+        if flag != "--json" {
+            require_valid(args[0] == "run" && i < args.len() && args[i] != "")?
+            let val = args[i]
+            if flag == "--donor" { spec.push(val.clone()) }
+            else if flag == "--lost" { lost = val.clone() }
+            else if flag == "--unready" { cold.push(val.clone()) }
+            else if flag == "--target-mib" { target = numeric(val, true)? }
+            else if flag == "--block-mib" { size = numeric(val, true)? }
+            else if flag == "--budget-ms" { budget = numeric(val, true)? }
+            else { fail std.Malformed { at: i } }
+            i = i + 1
+        }
+    }
+    if spec.is_empty() { spec = defaults_native() }
+    let first = scenario(spec, lost, cold, target, size, budget)?
+    if args[0] == "demo" {
+        let unavailable = "1".split(":")
+        let second = scenario(spec, "0", unavailable, target, size, budget)?
+        let third = scenario(spec[0..6], "0", cold, target, size, budget)?
+        let ok = first.reason == "complete" && second.reason == "no_ready_replica" && third.reason == "insufficient_capacity"
+        let cases = Vec.new<Scenario>()
+        cases.push(move first)
+        cases.push(move second)
+        cases.push(move third)
+        let payload = std.json.encode(cases)
+        std.sys.Stdio.write_out("{\"demo_passed\":$ok,\"cases\":$payload}\n")?
+        return if ok { 0 } else { 1 }
+    }
+    let payload = std.json.encode(first)
+    std.sys.Stdio.write_out("$payload\n")?
+    if first.verdict == "GO" { 0 } else { 1 }
+}

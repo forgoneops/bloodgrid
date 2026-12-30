@@ -3,19 +3,31 @@ namespace matrix
 // A block can reside only once per donor. The largest donor must be
 // matched by slots elsewhere. Rounding happens before aggregation.
 @export("slots")
-pub fn slots(total: i32, reserve: i32, size: i32) -> i32 {
+pub fn export_slots(total: i32, reserve: i32, size: i32) -> i32 {
+    slots(total, reserve, size)
+}
+
+priv fn slots(total: i32, reserve: i32, size: i32) -> i32 {
     if size <= 0 || total <= reserve || reserve < 0 { return 0 }
     (total - reserve) / size
 }
 
 @export("capacity")
-pub fn capacity(total: i32, largest: i32) -> i32 {
+pub fn export_capacity(total: i32, largest: i32) -> i32 {
+    capacity(total, largest)
+}
+
+priv fn capacity(total: i32, largest: i32) -> i32 {
     if total - largest < total / 2 { total - largest } else { total / 2 }
 }
 
 // Rank the two largest remaining donors. Ties follow input order.
 @export("pair")
-pub fn pair(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32, ninth: i32) -> i32 {
+pub fn export_pair(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32, ninth: i32) -> i32 {
+    pair(a, b, c, d, e, f, g, h, ninth)
+}
+
+priv fn pair(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32, ninth: i32) -> i32 {
     let counts = [a,b,c,d,e,f,g,h,ninth]
     let best: i32 = 0
     let next: i32 = 0
@@ -39,7 +51,11 @@ pub fn pair(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32, nint
 }
 
 @export("route")
-pub fn route(primary: i32, backup: i32, lost: i32, ready: i32) -> i32 {
+pub fn export_route(primary: i32, backup: i32, lost: i32, ready: i32) -> i32 {
+    route(primary, backup, lost, ready)
+}
+
+priv fn route(primary: i32, backup: i32, lost: i32, ready: i32) -> i32 {
     if primary != lost { return primary }
     if ready == 0 || backup == lost { return -1 }
     backup
@@ -47,7 +63,11 @@ pub fn route(primary: i32, backup: i32, lost: i32, ready: i32) -> i32 {
 
 // 0 stale, 1 accepted, 2 replay, 3 incorrect.
 @export("admit")
-pub fn admit(epoch: i32, sender: i32, active: i32, owner: i32, done: i32, value: i32, expected: i32) -> i32 {
+pub fn export_admit(epoch: i32, sender: i32, active: i32, owner: i32, done: i32, value: i32, expected: i32) -> i32 {
+    admit(epoch, sender, active, owner, done, value, expected)
+}
+
+priv fn admit(epoch: i32, sender: i32, active: i32, owner: i32, done: i32, value: i32, expected: i32) -> i32 {
     if epoch != active || sender != owner || owner < 0 { return 0 }
     if done != 0 { return 2 }
     if value != expected { return 3 }
@@ -82,12 +102,20 @@ pub fn mix(first: i32, second: i32) -> i32 {
 
 // Serial synthetic RPC: 1500 us RTT and 500 us per 16 KiB exchange.
 @export("cost")
-pub fn cost(compute_ms: i32) -> i32 {
+pub fn export_cost(compute_ms: i32) -> i32 {
+    cost(compute_ms)
+}
+
+priv fn cost(compute_ms: i32) -> i32 {
     compute_ms + 2
 }
 
 @export("verdict")
-pub fn verdict(required: i32, available: i32, missing: i32, over: i32) -> i32 {
+pub fn export_verdict(required: i32, available: i32, missing: i32, over: i32) -> i32 {
+    verdict(required, available, missing, over)
+}
+
+priv fn verdict(required: i32, available: i32, missing: i32, over: i32) -> i32 {
     if available < required { return 1 }
     if missing > 0 { return 2 }
     if over != 0 { return 3 }

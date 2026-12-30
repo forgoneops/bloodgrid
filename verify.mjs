@@ -7,12 +7,27 @@ import {core,reference,Ledger,allocate,wasm} from './engine.mjs'
 function cli(status,...args) {
   const r=spawnSync(process.execPath,['matrix.mjs',...args,'--json'],{encoding:'utf8',timeout:6000})
   assert.equal(r.status,status,r.stderr)
-  return JSON.parse(r.stdout)
+  const report=JSON.parse(r.stdout)
+  if(process.env.MATRIX_NATIVE && ['demo','run'].includes(args[0])) {
+    const native=spawnSync(process.env.MATRIX_NATIVE,[...args,'--json'],{encoding:'utf8',timeout:6000})
+    assert.ifError(native.error)
+    assert.equal(native.status,status,native.stderr)
+    assert.deepEqual(JSON.parse(native.stdout),report)
+  }
+  return report
 }
 assert.deepEqual(reference(),[-830,136,733,-199])
 assert.equal(cli(0,'demo').demo_passed,true)
 assert.equal(cli(1,'run','--budget-ms','57').reason,'over_budget')
 assert.equal(cli(1,'run','--donor','a:9000:0:1','--donor','b:1024:257:1').capacity_mib,512)
+// Exercise a partial slot, named donors, a missing backup and a duration
+// that would overflow a signed 32-bit accumulator.
+const custom=['--donor','host:1025:1:99999999','--donor','p-1:1200:176:99999999',
+  '--block-mib','32','--target-mib','1023','--lost','host']
+const long=cli(1,'run',...custom)
+assert.equal(long.remote_ms,32*100000001)
+assert.equal(long.rerouted.length,32)
+assert.equal(cli(1,'run',...custom,'--unready','p-1').missing.length,32)
 const times=[58,58,64,58,52,58,58,58]
 for(const [i,t] of times.entries()) {
   const r=cli(0,'run','--lost',String(i))

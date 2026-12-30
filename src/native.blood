@@ -102,13 +102,14 @@ priv fn execute(shards: [Shard], prefix: str, x: [f32], k: i32) -> Vec<f32>
     out
 }
 
-pub fn main() fails { std.sys.IoError, std.Malformed, std.json.Bad, std.Overflow } {
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, std.Overflow } {
     provide { std.sys.Host } {
         let args = std.os.args()
         if args.len() == 0 || args[0] == "--help" {
-            std.sys.Stdio.write_out("matrix expert --weights FILE [--weights FILE ...] --prefix NAME --input VECTOR.json [--top-k K] [--json]\n")?
-            return
+            std.sys.Stdio.write_out("matrix demo [--json]\nmatrix run [--donor ID:TOTAL:RESERVE:MS ...] [--lost ID] [--unready ID] [--target-mib N] [--block-mib N] [--budget-ms N] [--json]\nmatrix expert --weights FILE [--weights FILE ...] --prefix NAME --input VECTOR.json [--top-k K] [--json]\n")?
+            return 0
         }
+        if args[0] == "run" || args[0] == "demo" { return capacity_cli(args)? }
         require_valid(args[0] == "expert")?
         let shards = Vec.new<Shard>()
         let prefix = ""
@@ -149,5 +150,6 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.json.Bad, std.Overflow
         let result = execute(shards, prefix, x, k)?
         let encoded = std.json.encode(result)
         std.sys.Stdio.write_out("{\"verdict\":\"GO\",\"output\":$encoded}\n")?
+        0
     }
 }

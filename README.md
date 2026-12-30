@@ -65,12 +65,22 @@ The station uses one reusable 1 MiB scratch bank to regenerate the reference seq
 
 ## Native Blood CLI
 
-The single-process `expert` path runs directly in Blood without Node.js, Python, a browser or a Wasm runtime. Build from the repository root with [Blood](https://github.com/anomalyco/blood) 0.0.26 and a compatible native Clang toolchain:
+`demo`, `run` and single-process `expert` run directly in Blood without Node.js, Python, a browser or a Wasm runtime. Build from the repository root with [Blood](https://github.com/anomalyco/blood) 0.0.26 and a compatible native Clang toolchain:
 
 ```sh
 BLOOD_JOBS=1 blood build matrix.main --opt 1 --offline -o matrix
 ./matrix --help
+./matrix demo
+./matrix run --lost 0 --json
 ```
+
+`demo` includes recovery, a cold replica and insufficient capacity. `run` accepts the same donor arguments as the JavaScript CLI. For example:
+
+```sh
+./matrix run --donor station:3000:600:3 --donor phone:2600:500:6 --lost station
+```
+
+These are simulations, not device probes. All output is JSON. A successful simulation exits 0; a valid NO-GO exits 1 and includes the reason. Invalid arguments produce an error, not a capacity verdict. `src/placement.blood` supplies one allocation and failover implementation for native and Wasm targets. Run `MATRIX_NATIVE=./matrix node verify.mjs` to compare complete JSON records and exit codes, including missing replicas and durations beyond 32 bits.
 
 Use your own trusted, immutable local shards. Example for a normalized top-2 layer:
 
@@ -80,7 +90,7 @@ Use your own trusted, immutable local shards. Example for a normalized top-2 lay
 
 For one expert, omit `--top-k` and supply the specific expert prefix, such as `model.layers.0.mlp.experts.2`. The input file contains a single JSON array of numbers, not text or token IDs. Success prints a JSON object with `verdict` and `output`. Invalid input or I/O errors return nonzero without a partial vector. The native reader checks selected tensor dimensions, offsets, precision, and duplicates across shards. It is not a full file validator. It keeps file headers in memory, reopens shards for the active projections and reads up to 1 MiB per tile plus a decoded word buffer. Do not modify the files during a run.
 
-To compare native and WebAssembly execution using disposable synthetic shards, run `MATRIX_NATIVE=./matrix node verify-expert.mjs`. Node is needed for this cross-check, not for native inference. The test compares the output after rounding the JSON numbers to FP32. The native build has been exercised on Linux x86-64, not on macOS. The server, browser, simulation and multi-process commands still use the JavaScript host below.
+To compare native and WebAssembly execution using disposable synthetic shards, run `MATRIX_NATIVE=./matrix node verify-expert.mjs`. Node is needed for this cross-check, not for native inference. The test compares the output after rounding the JSON numbers to FP32. The native build has been exercised on Linux x86-64, not on macOS. The server, browser and multi-process commands still use the JavaScript host below.
 
 ## Local SafeTensors experts
 
@@ -133,7 +143,7 @@ node verify.mjs
 
 ## Source and build
 
-`src/matrix.blood` owns the browser round state, placement, routing, reply admission, replica comparison, recovery, commit, the cost model, two-of-four gating, integer dot products and mixing. `src/native.blood` implements the standalone expert CLI. `engine.mjs` owns host collections for the JavaScript path, which also handles clocks, child processes, HTTP, DOM and browser lifecycle. The pipe fixture keeps its 256-term dot product. Browser projections read 262144 signed 32-bit coefficients each. Adjacent pairs use distinct experts for the same input; the station mixes them with weights 2 and 1. This is a toy layer, not a trained router. No Python runtime is required.
+`src/matrix.blood` owns the browser round state, placement, routing, reply admission, replica comparison, recovery, commit, the cost model, two-of-four gating, integer dot products and mixing. `src/native.blood` and `src/scenario.blood` implement the standalone expert and capacity CLI. `engine.mjs` owns host collections for the JavaScript path, which also handles clocks, child processes, HTTP, DOM and browser lifecycle. The pipe fixture keeps its 256-term dot product. Browser projections read 262144 signed 32-bit coefficients each. Adjacent pairs use distinct experts for the same input; the station mixes them with weights 2 and 1. This is a toy layer, not a trained router. No Python runtime is required.
 
 Rebuild with [Blood](https://github.com/anomalyco/blood) 0.0.26, Clang with wasm32 support and `wasm-ld` on PATH (or set `BLOOD_WASM_LD` to its absolute path):
 

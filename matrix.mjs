@@ -1,38 +1,10 @@
 import {parseArgs} from 'node:util'
-import {allocate,core,defaults,Ledger} from './engine.mjs'
+import {defaults,simulate} from './engine.mjs'
 import {ipc} from './pipes.mjs'
 
 function number(v,max=1e8) {
   if (!/^[1-9][0-9]*$/.test(v) || +v>max) throw Error(`Expected integer in 1..${max}`)
   return +v
-}
-function simulate(spec,lost,unready=[],target=2048,size=256,budget=100) {
-  const plan=allocate(spec,target,size), {donors,pairs}=plan
-  const index=name=>{
-    const i=donors.findIndex(d=>d.id===name)
-    if (i<0) throw Error('Unknown donor')
-    return i
-  }
-  const failed=index(lost??donors[0].id), cold=unready.map(index)
-  const out={...plan,scope:'synthetic',lost:donors[failed].id,verdict:'NO-GO',rerouted:[],missing:[],commits:0,budget_ms:budget}
-  const reason=over=>['complete','insufficient_capacity','no_ready_replica','over_budget'][core.verdict(target,plan.capacity_mib,out.missing.length,+over)]
-  if (!pairs.length) return {...out,reason:reason(false)}
-  const ledger=new Ledger(plan,pairs.map(()=>0))
-  let ms=0
-  for (const [i,[a,b]] of pairs.entries()) {
-    const owner=core.route(a,b,failed,+!cold.includes(b))
-    ledger.routes[i]={owner,epoch:2}
-    ledger.receive(i,1,a,0)
-    if (owner<0) {out.missing.push(i); continue}
-    if (owner!==a) out.rerouted.push({block:i,destination:donors[owner].id})
-    ms+=core.cost(donors[owner].ms)
-    ledger.receive(i,2,owner,0)
-    ledger.receive(i,2,owner,0)
-  }
-  out.events=ledger.events
-  if (out.missing.length) return {...out,reason:reason(false)}
-  ledger.commit()
-  return {...out,commits:ledger.commits,remote_ms:ms,verdict:ms<=budget?'GO':'NO-GO',reason:reason(ms>budget)}
 }
 
 async function main() {

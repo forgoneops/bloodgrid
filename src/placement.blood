@@ -1,0 +1,71 @@
+namespace matrix
+
+// Shared native/Wasm transfer layout, signed 32-bit words. Donor rows:
+// total, reserve, compute ms, replica ready. Output: capacity MiB, count,
+// elapsed split at 1e6 ms, nine (slots, used MiB) rows, then (a,b,owner).
+// Return -1 on invalid input, otherwise the existing verdict code.
+@export("placement")
+pub fn export_placement(pool: [i32], target: i32, size: i32, budget: i32, lost: i32, mut out: [i32]) -> i32 {
+    placement(pool, target, size, budget, lost, mut out)
+}
+
+priv fn placement(pool: [i32], target: i32, size: i32, budget: i32, lost: i32, mut out: [i32]) -> i32 {
+    if pool.len() == 0 || pool.len() > 36 || pool.len() % 4 != 0 { return -1 }
+    if target < 1 || target > 100000000 || size < 1 || size > 100000000 { return -1 }
+    if lost < 0 || lost.to_u64() >= pool.len()/4 || budget < 1 || budget > 100000000 { return -1 }
+    let blocks = (target + size - 1) / size
+    if blocks > 4096 || out.len() < 22 + 3 * blocks.to_u64() { return -1 }
+    let free = [0i32,0i32,0i32,0i32,0i32,0i32,0i32,0i32,0i32]
+    let sum: i32 = 0
+    let largest: i32 = 0
+    let k: u64 = 0
+    while k < 22 {
+        out[k] = 0
+        k = k + 1
+    }
+    k = 0
+    while k < pool.len() {
+        let total = pool[k]
+        let reserve = pool[k+1]
+        if total > 99999999 || reserve < 0 || reserve > total { return -1 }
+        if pool[k+2] < 0 || pool[k+2] > 99999999 || pool[k+3] < 0 || pool[k+3] > 1 { return -1 }
+        let available = slots(total, reserve, size)
+        free[k/4] = available
+        out[4+k/2] = available
+        sum = sum + available
+        if largest < available { largest = available }
+        k = k + 4
+    }
+    out[0] = capacity(sum, largest) * size
+    if out[0] < target { return 1 }
+    let missing: i32 = 0
+    let elapsed: i64 = 0
+    k = 22
+    while out[1] < blocks {
+        let code = pair(free[0], free[1], free[2], free[3], free[4], free[5], free[6], free[7], free[8])
+        if code < 0 { return -1 }
+        let a = code / 9
+        let b = code % 9
+        let owner = route(a, b, lost, pool[4*b.to_u64()+3])
+        out[k] = a
+        out[k+1] = b
+        out[k+2] = owner
+        for index in [a.to_u64(), b.to_u64()] {
+            free[index] = free[index] - 1
+            out[5+2*index] = out[5+2*index] + size
+        }
+        if admit(1, a, 2, owner, 0, 0, 0) != 0 { return -1 }
+        if owner < 0 {
+            missing = missing + 1
+        } else {
+            if admit(2, owner, 2, owner, 0, 0, 0) != 1 { return -1 }
+            if admit(2, owner, 2, owner, 1, 0, 0) != 2 { return -1 }
+            elapsed = elapsed + cost(pool[4*owner.to_u64()+2]).to_i64()
+        }
+        k = k + 3
+        out[1] = out[1] + 1
+    }
+    out[2] = (elapsed / 1000000).to_i32()
+    out[3] = (elapsed % 1000000).to_i32()
+    verdict(target, out[0], missing, if elapsed > budget.to_i64() { 1 } else { 0 })
+}

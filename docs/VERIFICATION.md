@@ -35,6 +35,18 @@ The station served 660,480 bytes of FFN weights and requested 132,096,000 bytes 
 
 The verifier also requires `llama --stream-ffn` to match the full native JSON, including winning logits. In one Linux Stories260K run (BOS, 200 steps, same binary and CPU affinity), sampled `/proc/<pid>/status` VmHWM was 4,948 KiB for full loading and 3,712 KiB for streaming. Observed wall time including startup was 65 ms versus 91 ms. Samples were taken about every 2 ms and may miss the last allocation. The full path also temporarily decodes the checkpoint from bytes. This is neither a steady-state memory guarantee nor a measurement of filesystem cache, aggregate device RAM or large-model performance. Streaming trades repeated reads for less resident data.
 
+### All-weight streaming
+
+The verifier now also compares `--stream-all` with full native JSON. A separate single-pass Stories260K comparison using the same Linux sampling method and 200 BOS steps returned identical JSON across all three modes:
+
+| Mode | Sampled peak RSS (KiB) | Wall time including startup (ms) |
+| --- | ---: | ---: |
+| Full | 4,992 | 73 |
+| FFN only streamed | 3,636 | 102 |
+| All weights streamed | 3,320 | 129 |
+
+The small fixture measures process footprint, not free system memory. These timings include warm-cache effects and are not estimates for larger models. The two-client preset still passed 1,000 strict checks; it does not use the local all-weight option.
+
 ## Updating evidence
 
 When changing the decoder, tokenizer, station protocol or Wasm bindings, run the relevant check and update its instructions and measured scope in the same change. Keep the last verified revision visible if a new run is unavailable. Never commit model files, private links, generated text or raw local reports. Record device results separately from loopback tests.

@@ -24,6 +24,8 @@ async function verify(){
   check(local.generated.length===200 && hash(local.completion)===expected,'Native reference mismatch')
   const streamed=JSON.parse(execFileSync(nativeHTTP,['llama',model,tokenizer,'','200','--stream-ffn'],{timeout:30000}))
   check(JSON.stringify(streamed)===JSON.stringify(local),'Streamed native result mismatch')
+  const tiled=JSON.parse(execFileSync(nativeHTTP,['llama',model,tokenizer,'','200','--stream-all'],{timeout:30000}))
+  check(JSON.stringify(tiled)===JSON.stringify(local),'Fully tiled native result mismatch')
   const station=await openStation(2,false,false,null,null,null,false,null,false,
     preset?['--stories260k',model,tokenizer]:['--dense',model,tokenizer,'--bos','--steps','200'],90000)
   try {
@@ -45,7 +47,7 @@ async function verify(){
       check(r.localSlot.loads>0 && r.localSlot.hits>0,'Missing client contribution')
     }
     const {checks,commits,shard_bytes,resident_bytes}=results[0]
-    console.log(JSON.stringify({preset,reference:true,streamed:true,tokens:local.generated.length,checks,commits,shard_bytes,resident_bytes,clients:results.map(r=>r.localSlot)}))
+    console.log(JSON.stringify({preset,reference:true,streamed:true,tiled:true,tokens:local.generated.length,checks,commits,shard_bytes,resident_bytes,clients:results.map(r=>r.localSlot)}))
   } finally {await station.close()}
 }
 verify().catch(e=>{

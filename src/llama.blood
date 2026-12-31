@@ -280,11 +280,13 @@ priv fn tiny_forward(m: Tiny, mut cache: Vec<Context>, token: u64, predict: bool
 }
 
 priv fn llama(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.Malformed, std.sys.IoError, std.Overflow } {
-    let stream = args.len() == 6 && args[5] == "--stream-ffn"
+    let all = args.len() == 6 && args[5] == "--stream-all"
+    let stream = all || (args.len() == 6 && args[5] == "--stream-ffn")
     require_valid(args.len() == 5 || stream)?
     let steps = std.num.parse_u64(args[4])?
     require_valid(steps >= 1 && steps <= 200)?
-    let run = dense_open(args[1],args[2],args[3],steps,1,false,0,!stream,false,false)?
+    let layout: WeightLayout = if all { .Stream } else if stream { .Compact } else { .Full }
+    let run = dense_open(args[1],args[2],args[3],steps,1,false,0,layout,false,false)?
     while run.cache.len() < run.m.layers { run.cache.push(fresh_context()) }
     let generated = Vec.new<u64>()
     let stop = "limit"
@@ -296,11 +298,16 @@ priv fn llama(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std
         let scores = if stream {
             for i in 0..run.m.layers {
                 run.serial = i
-                run.input = tiny_prepare(run.m,mut run.cache,mut run.x,token,i)?
+                if all { stream_attention(mut run,token,i)? }
+                else { run.input = tiny_prepare(run.m,mut run.cache,mut run.x,token,i)? }
                 let delta = streamed_ffn(run)?
                 require_valid(expert_add(mut run.x,delta,1.0) == 1)?
             }
-            if pos+1 >= run.ids.len() { tiny_scores(run.m,run.x)? } else { Vec.new<f32>() }
+            if pos+1 < run.ids.len() { Vec.new<f32>() }
+            else if all {
+                let norm = stream_vector(run,ffn_base(run.m)+3*run.m.layers*run.m.d*run.m.h)?
+                tiled_mat(run,0,tiny_norm(norm,0,run.x),run.m.vocab,0)?
+            } else { tiny_scores(run.m,run.x)? }
         } else { tiny_forward(run.m,mut run.cache,token,pos+1 >= run.ids.len())? }
         pos = pos+1
         if scores.is_empty() { continue }

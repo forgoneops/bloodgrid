@@ -143,6 +143,7 @@ These are simulations, not device probes. All output is JSON. A successful simul
 ./matrix tokenize TOKENIZER.bin 'Once upon a time 🦍'
 ./matrix llama MODEL.bin TOKENIZER.bin 'Once upon a time' 12
 ./matrix llama MODEL.bin TOKENIZER.bin 'Once upon a time' 12 --stream-ffn
+./matrix llama MODEL.bin TOKENIZER.bin 'Once upon a time' 12 --stream-all
 ```
 
 `tokenize` reads the tokenizer alone and reports the vocabulary size, canonical byte table flag, prompt IDs (including BOS), reconstructed text and round-trip equality after removing the single inserted space. A failed parse, unsupported fallback or mismatch exits nonzero. A match does not establish checkpoint compatibility or agreement with another encoder. Compare the IDs with a known reference before inference.
@@ -164,7 +165,9 @@ Compare the decoded JSON `completion` to upstream `expected_stdout` without addi
 
 The supported subset uses a seven-int little-endian header, positive vocabulary size (tied classifier), F32 tensors and both legacy rotary tables present. The decoder computes interleaved RoPE with base 10000, RMSNorm, causal multi-head or grouped-query attention with a per-layer KV cache, residuals and dense SwiGLU. The tokenizer uses the legacy score-based merge format, BOS 1, EOS 2, a dummy leading space and byte fallback at ID 3. Use the original matching tokenizer; no Unicode normalization is applied. GGUF, quantized weights, untied classifiers and modern versioned formats are not supported.
 
-JSON includes `prompt_ids`, greedy `generated` IDs, winning raw `logits` per step, `stop` and `completion`. BOS or EOS stops generation. Local and distributed dense decoding recognize byte fallback only when IDs 3–258 contain the complete ordered `<0x00>` through `<0xFF>` table. They assemble UTF-8 across token boundaries; incomplete or invalid sequences display as replacement characters. Without that table, ordinary vocabulary pieces remain literal and unknown input characters are refused. Limits: model 128 MiB, tokenizer 8 MiB, at most 32 layers and context 8192. The model loads into RAM and raw and decoded buffers can coexist. This is not a streaming implementation.
+JSON includes `prompt_ids`, greedy `generated` IDs, winning raw `logits` per step, `stop` and `completion`. BOS or EOS stops generation. Local and distributed dense decoding recognize byte fallback only when IDs 3–258 contain the complete ordered `<0x00>` through `<0xFF>` table. They assemble UTF-8 across token boundaries; incomplete or invalid sequences display as replacement characters. Without that table, ordinary vocabulary pieces remain literal and unknown input characters are refused. Limits: tokenizer 8 MiB, up to 32 layers, width 2048, hidden width 8192, vocabulary 65536 and context 8192. Default loading, `--stream-ffn` and browser stations retain the 128 MiB model cap. Default loading may hold both raw and decoded buffers.
+
+**Minimum resident weights:** choose `--stream-all` instead of `--stream-ffn` for local decoding. It reads the token embedding, norms, attention projections, FFN and tied output classifier on demand. Matrix reads use at most 64 KiB per tile. The KV cache, tokenizer, activations and scores still consume memory, and the OS can cache file pages. Use a stable local file. Repeated reads can dominate generation time. The 16 GiB input guard is not a tested model size; the format and dimension limits still apply. Only the local legacy F32 decoder supports this flag, not GGUF, Ollama or the LAN preset.
 
 The initial numerical check used a synthetic two-layer, two-query-head, one-KV-head fixture against an independent full-prefix NumPy calculation. It checks tokenization and arithmetic, not compatibility with any particular trained checkpoint or language quality.
 

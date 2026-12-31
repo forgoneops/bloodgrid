@@ -1,0 +1,41 @@
+namespace matrix
+
+// Offsets are F32 elements after the legacy header. No persistent weight bank.
+priv fn stream_vector(r: DenseRun, offset: u64) -> Vec<f32> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let fd = std.sys.Fs.open(r.path,std.sys.OpenHow.Read)?
+    defer std.sys.close_quiet(move fd)
+    require_valid(std.sys.Fs.size(fd)? == r.size)?
+    let bytes = std.sys.Fs.read_exact_at(fd,28+4*offset,4*r.m.d)?
+    let values = Vec.with_capacity<f32>(r.m.d)
+    for i in 0..r.m.d {
+        let v = std.f32.from_bits(std.bytes.load_u32_le(bytes,4*i))
+        require_valid(std.f32.is_finite(v))?
+        values.push(v)
+    }
+    values
+}
+
+priv fn stream_attention(mut r: DenseRun, token: u64, i: u64) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let d = r.m.d
+    let kv = r.m.kv
+    let layers = r.m.layers
+    let a = r.m.vocab*d
+    let q0 = a+layers*d
+    let k0 = q0+layers*d*d
+    let v0 = k0+layers*kv*d
+    let o0 = v0+layers*kv*d
+    if i == 0 { r.x = stream_vector(r,token*d)? }
+    let norm = tiny_norm(stream_vector(r,a+i*d)?,0,r.x)
+    let q = tiled_mat(r,q0+i*d*d,norm,d,0)?
+    let k = tiled_mat(r,k0+i*kv*d,norm,kv,0)?
+    let v = tiled_mat(r,v0+i*kv*d,norm,kv,0)?
+    let pos = r.cache[i].keys.len()
+    rotate_pairs(mut q,d/r.m.heads,pos)
+    rotate_pairs(mut k,d/r.m.heads,pos)
+    r.cache[i].keys.push(move k)
+    r.cache[i].values.push(move v)
+    let att = tiny_attention(r.m,r.cache[i],q)
+    let output = tiled_mat(r,o0+i*d*d,att,d,0)?
+    require_valid(expert_add(mut r.x,output,1.0) == 1)?
+    r.input = tiny_norm(stream_vector(r,o0+layers*d*d+i*d)?,0,r.x)
+}

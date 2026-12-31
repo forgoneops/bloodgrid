@@ -280,23 +280,28 @@ priv fn tiny_forward(m: Tiny, mut cache: Vec<Context>, token: u64, predict: bool
 }
 
 priv fn llama(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.Malformed, std.sys.IoError, std.Overflow } {
-    require_valid(args.len() == 5)?
+    let stream = args.len() == 6 && args[5] == "--stream-ffn"
+    require_valid(args.len() == 5 || stream)?
     let steps = std.num.parse_u64(args[4])?
     require_valid(steps >= 1 && steps <= 200)?
-    let model = tiny_model(tiny_read(args[1],134217728)?)?
-    let lex = tiny_lex(tiny_read(args[2],8388608)?,model.vocab)?
-    let prompt = tiny_encode(lex,args[3])?
-    require_valid(prompt.len()+steps-1 <= model.context)?
-    let cache = Vec.new<Context>()
-    while cache.len() < model.layers { cache.push(fresh_context()) }
+    let run = dense_open(args[1],args[2],args[3],steps,1,false,0,!stream,false)?
+    while run.cache.len() < run.m.layers { run.cache.push(fresh_context()) }
     let generated = Vec.new<u64>()
     let stop = "limit"
     let logits = Vec.new<f32>()
     let pos: u64 = 0
     let token: u64 = 1
     while generated.len() < steps {
-        if pos < prompt.len() { token = prompt[pos] }
-        let scores = tiny_forward(model, mut cache, token, pos+1 >= prompt.len())?
+        if pos < run.ids.len() { token = run.ids[pos] }
+        let scores = if stream {
+            for i in 0..run.m.layers {
+                run.serial = i
+                run.input = tiny_prepare(run.m,mut run.cache,mut run.x,token,i)?
+                let delta = streamed_ffn(run)?
+                require_valid(expert_add(mut run.x,delta,1.0) == 1)?
+            }
+            if pos+1 >= run.ids.len() { tiny_scores(run.m,run.x)? } else { Vec.new<f32>() }
+        } else { tiny_forward(run.m,mut run.cache,token,pos+1 >= run.ids.len())? }
         pos = pos+1
         if scores.is_empty() { continue }
         let j: u64 = 1
@@ -306,8 +311,8 @@ priv fn llama(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std
         generated.push(token)
         if token == 1 || token == 2 { stop = "eos"; break }
     }
-    let completion = tiny_completion(lex,generated,prompt.len() == 1)
-    let report = TinyReport { prompt_ids: move prompt, generated: move generated, completion: move completion, stop, logits: move logits }
+    let completion = tiny_completion(run.lex,generated,run.ids.len() == 1)
+    let report = TinyReport { prompt_ids: run.ids.clone(), generated: move generated, completion: move completion, stop, logits: move logits }
     let json = std.json.encode(report)
     std.sys.Stdio.write_out("$json\n")?
     0

@@ -129,11 +129,14 @@ These are simulations, not device probes. All output is JSON. A successful simul
 ```sh
 ./matrix tokenize TOKENIZER.bin 'Once upon a time 🦍'
 ./matrix llama MODEL.bin TOKENIZER.bin 'Once upon a time' 12
+./matrix llama MODEL.bin TOKENIZER.bin 'Once upon a time' 12 --stream-ffn
 ```
 
 `tokenize` reads the tokenizer alone and reports the vocabulary size, canonical byte table flag, prompt IDs (including BOS), reconstructed text and round-trip equality after removing the single inserted space. A failed parse, unsupported fallback or mismatch exits nonzero. A match does not establish checkpoint compatibility or agreement with another encoder. Compare the IDs with a known reference before inference.
 
 For `llama`, supply trusted, matching local files. The positional arguments are a legacy llama2.c v0 binary, its binary tokenizer, a UTF-8 prompt (up to 256 bytes; empty for BOS only), and a limit of 1–200 generated tokens. This command runs locally in Blood. It does not fetch files, fit a readout, invoke a Python runtime, or distribute work to browsers.
+
+**Low-memory local inference:** add `--stream-ffn` to keep attention, embeddings, normalization and KV state local but read FFN weights directly from the stable model file in row tiles of at most 64 KiB. No server, clients or phone required. This is a per-tile bound, not a process limit. Each processed position rereads the full FFN payload; prefer the default when memory is ample. Do not edit or replace the checkpoint during a run. The same tiled computation is used for station verification; sending a layer to a browser still needs transfer buffers. See [the measured tradeoff](docs/VERIFICATION.md#native-memory).
 
 For a BOS-only start, `tokenize` and `llama` accept an empty string. Dense serving requires exactly one of `--bos` or `--public-prompt TEXT`. BOS-only mode omits the dummy space input and strips one leading space from the first generated vocabulary piece, not from later pieces. The model context must still fit the request.
 

@@ -21,6 +21,8 @@ async function verify(){
   const tokenizer=input('tok512.bin',6227,'037cb335abb25d1fa9e8ecae30ed2a3a8ace9302862ebcdc05d51a6bbb10c312')
   const local=JSON.parse(execFileSync(nativeHTTP,['llama',model,tokenizer,'','200'],{timeout:30000}))
   check(local.generated.length===200 && hash(local.completion)===expected,'Native reference mismatch')
+  const streamed=JSON.parse(execFileSync(nativeHTTP,['llama',model,tokenizer,'','200','--stream-ffn'],{timeout:30000}))
+  check(JSON.stringify(streamed)===JSON.stringify(local),'Streamed native result mismatch')
   const station=await openStation(2,false,false,null,null,null,false,null,false,
     ['--dense',model,tokenizer,'--bos','--steps','200'],90000)
   try {
@@ -40,7 +42,7 @@ async function verify(){
       check(r.localSlot.loads>0 && r.localSlot.hits>0,'Missing client contribution')
     }
     const {checks,commits,shard_bytes,resident_bytes}=results[0]
-    console.log(JSON.stringify({reference:true,tokens:local.generated.length,checks,commits,shard_bytes,resident_bytes,clients:results.map(r=>r.localSlot)}))
+    console.log(JSON.stringify({reference:true,streamed:true,tokens:local.generated.length,checks,commits,shard_bytes,resident_bytes,clients:results.map(r=>r.localSlot)}))
   } finally {await station.close()}
 }
 verify().catch(e=>{

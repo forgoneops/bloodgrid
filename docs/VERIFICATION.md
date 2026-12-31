@@ -31,6 +31,10 @@ Both clients reported the same committed generation, not two independent generat
 
 The station served 660,480 bytes of FFN weights and requested 132,096,000 bytes of weight ranges for strict verification. These are payload counters, not process RSS, physical disk reads or network throughput. This dense model does not establish sparse MoE scaling, acceleration or Safari compatibility. File-backed dense serving remains loopback-only.
 
+## Native memory
+
+The verifier also requires `llama --stream-ffn` to match the full native JSON, including winning logits. In one Linux Stories260K run (BOS, 200 steps, same binary and CPU affinity), sampled `/proc/<pid>/status` VmHWM was 4,948 KiB for full loading and 3,712 KiB for streaming. Observed wall time including startup was 65 ms versus 91 ms. Samples were taken about every 2 ms and may miss the last allocation. The full path also temporarily decodes the checkpoint from bytes. This is neither a steady-state memory guarantee nor a measurement of filesystem cache, aggregate device RAM or large-model performance. Streaming trades repeated reads for less resident data.
+
 ## Updating evidence
 
 When changing the decoder, tokenizer, station protocol or Wasm bindings, run the relevant check and update its instructions and measured scope in the same change. Keep the last verified revision visible if a new run is unavailable. Never commit model files, private links, generated text or raw local reports. Record device results separately from loopback tests.

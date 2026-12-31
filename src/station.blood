@@ -296,7 +296,7 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
         require_valid(!enabled && !moe && paired == 0 && host == "127.0.0.1")?
         require_valid(pages >= 1 && pages <= 8 && bos == prompt.is_empty() && steps > 0 && steps <= 200)?
         require_valid(!plan || !qr)?
-        dense.push(dense_open(model_path, tokenizer, prompt, steps, pages.to_u64(), sampled, page_kib*1024, plan)?)
+        dense.push(dense_open(model_path, tokenizer, prompt, steps, pages.to_u64(), sampled, page_kib*1024, plan,true)?)
         if plan {
             let json = std.json.encode(dense[0].mode.budget)
             std.sys.Stdio.write_out("$json\n")?

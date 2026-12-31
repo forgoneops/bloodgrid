@@ -218,6 +218,7 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
     let top: i32 = 0
     let text = Vec.new<TextRun>()
     let dense = Vec.new<DenseRun>()
+    let stories = false
     let model_path = ""
     let tokenizer = ""
     let enabled = false
@@ -259,7 +260,8 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
                 top = numeric(args[i], true)?
                 require_valid(top <= 8)?
             }
-            else if flag == "--dense" {
+            else if flag == "--dense" || flag == "--stories260k" {
+                stories = flag == "--stories260k"
                 require_valid(model_path == "" && args[i] != "" && i+1 < args.len())?
                 model_path = args[i].clone()
                 i = i+1
@@ -293,10 +295,19 @@ priv fn serve(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
     }
     require_valid(checkpoint == "" || (enabled && host == "127.0.0.1"))?
     if model_path != "" {
-        require_valid(!enabled && !moe && paired == 0 && host == "127.0.0.1")?
+        require_valid(!enabled && !moe && paired == 0)?
+        if stories {
+            require_valid(!sampled && !plan && prompt.is_empty() && !bos && path == "" && input == "")?
+            let octets = host.split(".")
+            require_valid(octets.len() == 4)?
+            let second = std.num.parse_u64(octets[1])?
+            require_valid(host == "127.0.0.1" || octets[0] == "10" || (octets[0] == "192" && second == 168) || (octets[0] == "172" && second >= 16 && second <= 31))?
+            bos = true
+            if steps == 0 { steps = 200 }
+        } else { require_valid(host == "127.0.0.1")? }
         require_valid(pages >= 1 && pages <= 8 && bos == prompt.is_empty() && steps > 0 && steps <= 200)?
         require_valid(!plan || !qr)?
-        dense.push(dense_open(model_path, tokenizer, prompt, steps, pages.to_u64(), sampled, page_kib*1024, plan,true)?)
+        dense.push(dense_open(model_path, tokenizer, prompt, steps, pages.to_u64(), sampled, page_kib*1024, plan,true,stories)?)
         if plan {
             let json = std.json.encode(dense[0].mode.budget)
             std.sys.Stdio.write_out("$json\n")?

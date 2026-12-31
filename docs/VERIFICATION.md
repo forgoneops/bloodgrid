@@ -29,7 +29,7 @@ Both clients reported the same committed generation, not two independent generat
 | Three-layer client | 396,288 | 3 | 597 |
 | Two-layer client | 264,192 | 2 | 398 |
 
-The station served 660,480 bytes of FFN weights and requested 132,096,000 bytes of weight ranges for strict verification. These are payload counters, not process RSS, physical disk reads or network throughput. This dense model does not establish sparse MoE scaling, acceleration or Safari compatibility. File-backed dense serving remains loopback-only.
+The station served 660,480 bytes of FFN weights and requested 132,096,000 bytes of weight ranges for strict verification. These are payload counters, not process RSS, physical disk reads or network throughput. This dense model does not establish sparse MoE scaling, acceleration or Safari compatibility. Generic `--dense` remains loopback-only. The separate `--stories260k` preset accepts only the pinned public pair. Append `--stories260k` to the verification command to exercise the preset over loopback. This path also matched 200 tokens, 1,000 strict checks, five layer loads and 995 reuses across the two clients. A same-size wrong checkpoint, custom prompt and sampled mode were rejected. No physical devices participated.
 
 ## Native memory
 

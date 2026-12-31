@@ -284,7 +284,7 @@ priv fn llama(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std
     require_valid(args.len() == 5 || stream)?
     let steps = std.num.parse_u64(args[4])?
     require_valid(steps >= 1 && steps <= 200)?
-    let run = dense_open(args[1],args[2],args[3],steps,1,false,0,!stream,false)?
+    let run = dense_open(args[1],args[2],args[3],steps,1,false,0,!stream,false,false)?
     while run.cache.len() < run.m.layers { run.cache.push(fresh_context()) }
     let generated = Vec.new<u64>()
     let stop = "limit"

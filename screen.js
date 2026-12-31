@@ -102,7 +102,7 @@ let textRun, prefix, textPages, denseMode;
 async function generateText() {
   const t=performance.now();
   el('title').textContent='Writing together.';
-  el('tag').textContent=denseMode?'DENSE · LOCAL':'CHARACTER MODEL · TOP 2';
+  el('tag').textContent=denseMode?(denseMode.stories?'STORIES260K · VERIFIED MODEL':'DENSE · LOCAL'):'CHARACTER MODEL · TOP 2';
   el('devices').textContent=textPages>1?'Joining':'1';
   el('status').textContent=textPages>1?`Start all ${textPages} pages within 30 seconds.`:'Keep this page visible while it computes.';
   const result=await textRun(core,post,job=>{
@@ -258,7 +258,7 @@ start.onclick=async()=>{
       textRun=(await import('./layer.mjs')).decodeDense;
       prefix=mode.prompt;
       textPages=mode.pages;
-      el('tag').textContent=mode.sampled?'DENSE · TRUSTED PAGES ONLY':'DENSE · LOCAL';
+      el('tag').textContent=mode.stories?'STORIES260K · VERIFIED MODEL':mode.sampled?'DENSE · TRUSTED PAGES ONLY':'DENSE · LOCAL';
       el('title').textContent='Complete the prompt.';
       el('hint').style.overflowWrap='anywhere';
       el('hint').textContent=prefix || 'Start from the beginning-of-sequence token.';

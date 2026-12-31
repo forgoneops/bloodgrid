@@ -58,6 +58,19 @@ Open the **full private link** printed in the terminal. Tap **Join this round**.
 
 ### Use an iPhone with stock iOS
 
+### Share the trained Stories260K demo
+
+Use the [two exact public files](docs/VERIFICATION.md) in a trusted, stable directory. Run from the repository root with a current native build. First test locally; the second command is optional and exposes the public demo on a trusted LAN. Substitute the station's private IPv4 address and local file paths.
+
+```sh
+MATRIX_NATIVE=./matrix node verify-stories.mjs /path/to/stories260K --stories260k
+./matrix serve --stories260k /path/to/stories260K/stories260K.bin /path/to/stories260K/tok512.bin --host 192.168.1.25 --pages 2 --qr
+```
+
+Scan the invitation on each phone and keep Safari visible. Start within 30 seconds. Use one page per device, one to five pages total (five FFN layers). Stop the station with Ctrl+C. This is HTTP, not encrypted transport. Anyone with the invitation can participate; do not share screenshots. No private prompts or custom weights here. Ordinary `--dense` remains loopback-only.
+
+The preset starts at BOS with full checking and defaults to 200 steps. It rejects custom prompts, sampling, planning and nonmatching files. It accepts loopback or an explicit RFC 1918 IPv4 address. A temporary startup copy validates the public checkpoint and derives per-matrix hashes. The station then keeps the non-FFN weights and checks each FFN range before sending or computing with it. This trades startup memory and verification work for a bounded demo, not general remote RAM. The local verifier exercises the same preset but does not check Wi-Fi, physical Safari or throughput.
+
 ### Scan a native station invitation
 
 On a trusted private network, substitute the station computer’s LAN IPv4 address below. This example starts the built-in character demo, not a private checkpoint.
